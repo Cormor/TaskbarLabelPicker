@@ -1,0 +1,377 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>任务栏标签</title>
+<style>
+:root{
+  --bg:#f6f7f9;--surface:#ffffff;--surface-2:#eef1f5;--border:#e2e6ec;
+  --text:#181c22;--muted:#5e6775;--accent:#2563eb;--accent-bg:rgba(37,99,235,.12);
+  --danger:#dc2626;--danger-bg:rgba(220,38,38,.1);--ok:#16a34a;--radius:10px;
+}
+[data-theme="dark"]{
+  --bg:#13161b;--surface:#1b1f27;--surface-2:#242934;--border:#2d3340;
+  --text:#eef1f6;--muted:#9aa3b2;--accent:#60a5fa;--accent-bg:rgba(96,165,250,.16);
+  --danger:#f87171;--danger-bg:rgba(248,113,113,.15);--ok:#4ade80;
+}
+*{box-sizing:border-box;margin:0;padding:0;user-select:none}
+body{font-family:"Microsoft YaHei UI","Segoe UI",sans-serif;background:var(--bg);color:var(--text);font-size:13px;height:100vh;display:flex;flex-direction:column;overflow:hidden}
+.topbar{display:flex;align-items:center;gap:8px;padding:10px 14px;background:var(--surface);border-bottom:1px solid var(--border);flex-shrink:0}
+.title-wrap{display:flex;align-items:center;gap:8px;min-width:0;flex:1}
+.title{font-size:15px;font-weight:600;white-space:nowrap}
+.badge{font-size:11px;padding:2px 7px;border-radius:99px;background:var(--surface-2);color:var(--muted);white-space:nowrap}
+.badge.ok{color:var(--ok);background:rgba(22,163,74,.12)}
+.btn{height:34px;padding:0 12px;border-radius:8px;border:1px solid var(--border);background:var(--surface);color:var(--text);font-size:12.5px;cursor:pointer;display:inline-flex;align-items:center;gap:6px;white-space:nowrap;flex-shrink:0}
+.btn:hover{background:var(--surface-2)}
+.btn.primary{background:var(--accent);border-color:var(--accent);color:#fff}
+.btn.primary:hover{filter:brightness(1.06)}
+.btn.danger{color:var(--danger);border-color:var(--danger);background:var(--danger-bg)}
+.btn:disabled{opacity:.45;cursor:not-allowed}
+.filters{display:flex;flex-wrap:wrap;gap:8px;padding:10px 14px;background:var(--surface);border-bottom:1px solid var(--border);flex-shrink:0}
+.search-box{position:relative;flex:1;min-width:160px}
+.search-box input{width:100%;height:32px;padding:0 28px 0 10px;border-radius:8px;border:1px solid var(--border);background:var(--bg);color:var(--text);font-size:12.5px;outline:none;user-select:text}
+.search-box input:focus{border-color:var(--accent)}
+.clear-btn{position:absolute;right:6px;top:50%;transform:translateY(-50%);border:none;background:none;color:var(--muted);cursor:pointer;font-size:14px;display:none}
+.clear-btn.show{display:block}
+select{height:32px;padding:0 8px;border-radius:8px;border:1px solid var(--border);background:var(--bg);color:var(--text);font-size:12.5px;outline:none}
+.batch-bar{display:none;align-items:center;flex-wrap:wrap;gap:6px;padding:8px 14px;background:var(--accent-bg);border-bottom:1px solid var(--border);flex-shrink:0}
+.batch-bar.show{display:flex}
+.list-wrap{flex:1;overflow-y:auto;padding:0 14px 16px}
+.section-hdr{position:sticky;top:0;z-index:2;background:var(--bg);padding:10px 4px 6px;font-size:12px;font-weight:600;color:var(--muted);display:flex;justify-content:space-between}
+.row{display:flex;align-items:center;gap:10px;padding:9px 11px;margin-bottom:6px;background:var(--surface);border:1px solid var(--border);border-radius:var(--radius);transition:background .12s,border-color .12s}
+.row.selectable{cursor:pointer}
+.row.selectable:hover{background:var(--surface-2)}
+.row.selected{border-color:var(--accent);background:var(--accent-bg)}
+.chk{width:16px;height:16px;accent-color:var(--accent);flex-shrink:0;pointer-events:none}
+.app-ico{width:28px;height:28px;border-radius:6px;flex-shrink:0;object-fit:contain;background:var(--surface-2)}
+.app-meta{flex:1;min-width:0}
+.app-name{font-size:13px;font-weight:500;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.app-sub{font-size:11px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-top:2px}
+.controls{display:flex;align-items:center;gap:6px;flex-shrink:0}
+.seg{display:inline-flex;border:1px solid var(--border);border-radius:7px;overflow:hidden;background:var(--bg)}
+.seg button{border:none;background:none;color:var(--muted);padding:5px 9px;font-size:12px;cursor:pointer;white-space:nowrap}
+.seg button.active{background:var(--accent);color:#fff;font-weight:500}
+.pill{height:28px;padding:0 9px;border-radius:7px;border:1px solid var(--border);background:var(--bg);color:var(--muted);font-size:12px;cursor:pointer;white-space:nowrap}
+.pill.active{border-color:var(--accent);background:var(--accent-bg);color:var(--accent);font-weight:500}
+.empty{text-align:center;color:var(--muted);padding:42px 16px;font-size:13px}
+.mask{position:fixed;inset:0;background:rgba(0,0,0,.38);z-index:20;opacity:0;pointer-events:none;transition:opacity .16s}
+.mask.show{opacity:1;pointer-events:auto}
+.drawer{position:fixed;top:0;right:0;bottom:0;width:360px;max-width:92vw;background:var(--surface);border-left:1px solid var(--border);z-index:21;transform:translateX(100%);transition:transform .18s ease;display:flex;flex-direction:column}
+.drawer.show{transform:translateX(0)}
+.drawer-hdr{display:flex;align-items:center;justify-content:space-between;padding:12px 16px;border-bottom:1px solid var(--border)}
+.drawer-hdr h3{font-size:15px;font-weight:600}
+.drawer-body{flex:1;overflow-y:auto;padding:14px 16px;display:flex;flex-direction:column;gap:14px}
+.tabs{display:flex;gap:4px;background:var(--surface-2);padding:3px;border-radius:8px}
+.tabs button{flex:1;border:none;background:none;color:var(--muted);padding:6px;border-radius:6px;font-size:12.5px;cursor:pointer}
+.tabs button.active{background:var(--surface);color:var(--text);font-weight:600}
+.card{padding:12px;border:1px solid var(--border);border-radius:var(--radius);background:var(--bg);display:flex;flex-direction:column;gap:8px}
+.card-title{font-size:13px;font-weight:600}
+.card-desc{font-size:12px;color:var(--muted);line-height:1.5}
+.switch-row{display:flex;align-items:center;justify-content:space-between;gap:10px;cursor:pointer;padding:4px 0}
+.acc-item{border:1px solid var(--border);border-radius:8px;overflow:hidden}
+.acc-btn{width:100%;text-align:left;padding:10px 12px;background:var(--bg);border:none;color:var(--text);font-size:13px;font-weight:500;cursor:pointer;display:flex;justify-content:space-between}
+.acc-panel{display:none;padding:0 12px 10px;font-size:12px;color:var(--muted);line-height:1.6;background:var(--bg)}
+.acc-item.open .acc-panel{display:block}
+.qr-box{text-align:center;padding:16px;border-radius:10px;background:var(--surface);border:1px solid var(--border)}
+.qr-box.white{background:#fff;color:#111}
+</style>
+</head>
+<body>
+<div class="topbar">
+  <div class="title-wrap">
+    <span class="title">任务栏标签</span>
+    <span id="statusBadge" class="badge">检测中…</span>
+  </div>
+  <button id="batchBtn" class="btn">批量选择</button>
+  <button id="supportBtn" class="btn">支持开发</button>
+  <button id="settingsBtn" class="btn">设置</button>
+</div>
+
+<div class="filters">
+  <div class="search-box">
+    <input id="searchInput" type="text" placeholder="搜索应用名称或路径…">
+    <button id="clearSearch" class="clear-btn" title="清除">×</button>
+  </div>
+  <select id="modeFilter">
+    <option value="all">全部显示方式</option>
+    <option value="icon">仅图标</option>
+    <option value="label">显示标签</option>
+    <option value="stack">已开启叠放</option>
+    <option value="plain">未开启仅图标或叠放</option>
+  </select>
+  <select id="stateFilter">
+    <option value="all">全部状态</option>
+    <option value="live">当前任务栏</option>
+    <option value="history">历史应用</option>
+    <option value="saved">其他已保存</option>
+  </select>
+  <button id="resetFilter" class="btn" style="display:none;height:32px">重置筛选</button>
+</div>
+
+<div id="batchBar" class="batch-bar">
+  <span id="batchCount" style="font-weight:600;margin-right:4px">已选 0 项</span>
+  <button id="selectAllBtn" class="btn" style="height:28px">全选当前</button>
+  <button class="btn" style="height:28px" onclick="batchApply('icon',true)">仅图标</button>
+  <button class="btn" style="height:28px" onclick="batchApply('icon',false)">显示标签</button>
+  <button class="btn" style="height:28px" onclick="batchApply('stack',true)">叠放</button>
+  <button class="btn" style="height:28px" onclick="batchApply('stack',false)">分开</button>
+  <button id="batchClearBtn" class="btn danger" style="height:28px">清理历史与规则</button>
+</div>
+
+<div id="listWrap" class="list-wrap">
+  <div class="empty">正在读取任务栏应用…</div>
+</div>
+
+<div id="mask" class="mask"></div>
+
+<div id="supportDrawer" class="drawer">
+  <div class="drawer-hdr">
+    <h3>支持开发</h3>
+    <button class="btn" style="height:28px" onclick="closeDrawers()">关闭</button>
+  </div>
+  <div class="drawer-body">
+    <div class="card">
+      <div class="tabs">
+        <button id="payAli" class="active" onclick="setPay('alipay')">支付宝</button>
+        <button id="payWx" onclick="setPay('wechat')">微信</button>
+      </div>
+      <div id="qrBox" class="qr-box">
+        <div id="payLabel" style="font-weight:600;margin-bottom:6px">支付宝赞赏</div>
+        <div class="card-desc">感谢支持「任务栏标签」轻量单文件版的持续维护！</div>
+      </div>
+      <label class="switch-row">
+        <span>标准白底扫码</span>
+        <input id="whiteQrToggle" type="checkbox" onchange="document.getElementById('qrBox').classList.toggle('white',this.checked)">
+      </label>
+    </div>
+  </div>
+</div>
+
+<div id="settingsDrawer" class="drawer">
+  <div class="drawer-hdr">
+    <h3>设置</h3>
+    <button class="btn" style="height:28px" onclick="closeDrawers()">关闭</button>
+  </div>
+  <div class="drawer-body">
+    <div class="tabs">
+      <button class="active" data-tab="general" onclick="setTab('general')">常规</button>
+      <button data-tab="update" onclick="setTab('update')">更新</button>
+      <button data-tab="about" onclick="setTab('about')">说明</button>
+    </div>
+
+    <div id="tab-general" style="display:flex;flex-direction:column;gap:12px">
+      <div class="card">
+        <div class="card-title">外观主题</div>
+        <div class="seg" id="themeSeg">
+          <button data-v="system" onclick="setTheme('system')">跟随系统</button>
+          <button data-v="light" onclick="setTheme('light')">浅色</button>
+          <button data-v="dark" onclick="setTheme('dark')">深色</button>
+        </div>
+      </div>
+      <div class="card">
+        <div class="card-title">新应用默认策略</div>
+        <div class="card-desc">首次出现在任务栏且无历史与已有设置的应用。</div>
+        <div class="seg" id="autoNewSeg">
+          <button data-v="keep" onclick="setAutoNew('keep')">保持原样</button>
+          <button data-v="icon_stack" onclick="setAutoNew('icon_stack')">仅图标并叠放</button>
+        </div>
+      </div>
+      <div class="card">
+        <label class="switch-row">
+          <div>
+            <div class="card-title">开机启动</div>
+            <div class="card-desc">登录 Windows 时静默启动到系统托盘</div>
+          </div>
+          <input id="startupToggle" type="checkbox" onchange="setStartup(this.checked)">
+        </label>
+      </div>
+      <div class="card">
+        <div class="card-title">单文件移除与清理</div>
+        <div class="card-desc">关闭开机启动并卸载运行态缓存后，直接删除本 EXE 即可完成移除（规则与历史保留在 %USERPROFILE%\.lixing\TaskbarLabelPicker）。</div>
+        <button class="btn danger" onclick="cleanupAndExit()">清理启动项并退出</button>
+      </div>
+    </div>
+
+    <div id="tab-update" style="display:none;flex-direction:column;gap:12px">
+      <div class="card">
+        <div class="card-title">当前版本：v0.2.0-native（单文件轻量版）</div>
+        <div class="card-desc">体积 &lt; 1 MB · 原生 C++ + 系统 WebView2 + 自研轻量任务栏 Hook</div>
+        <button class="btn primary" onclick="send({cmd:'openReleases'})">前往 GitHub Releases 查看更新</button>
+      </div>
+    </div>
+
+    <div id="tab-about" style="display:none;flex-direction:column;gap:8px">
+      <div class="acc-item open">
+        <button class="acc-btn" onclick="toggleAcc(this)"><span>仅图标与叠放联动</span><span>▾</span></button>
+        <div class="acc-panel">开启「仅图标」时会自动打开「叠放」，随后可单独取消。关闭「仅图标」时，自动打开且未手动调整的叠放会恢复原设置。</div>
+      </div>
+      <div class="acc-item">
+        <button class="acc-btn" onclick="toggleAcc(this)"><span>配置与历史存储位置</span><span>▾</span></button>
+        <div class="acc-panel">规则、历史与主题保存在 %USERPROFILE%\.lixing\TaskbarLabelPicker，最多保留 500 个应用，与旧版完全兼容。</div>
+      </div>
+      <div class="acc-item">
+        <button class="acc-btn" onclick="toggleAcc(this)"><span>首次符号解析</span><span>▾</span></button>
+        <div class="acc-panel">首次在当前 Windows 版本运行时，会自动从 Microsoft 符号服务器解析任务栏符号并仅缓存偏移表（几 KB），不留大体积 PDB。</div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script>
+let state = { applied: false, theme: 'system', autoNew: 'keep', startup: false, items: [] };
+let batchMode = false;
+let selected = new Set();
+
+function send(msg){
+  if (window.chrome && window.chrome.webview) window.chrome.webview.postMessage(msg);
+}
+
+function applyTheme(t){
+  const dark = t === 'dark' || (t === 'system' && window.matchMedia('(prefers-color-scheme:dark)').matches);
+  document.documentElement.setAttribute('data-theme', dark ? 'dark' : 'light');
+  document.querySelectorAll('#themeSeg button').forEach(b => b.classList.toggle('active', b.dataset.v === t));
+}
+
+function filteredItems(){
+  const q = document.getElementById('searchInput').value.trim().toLowerCase();
+  const mf = document.getElementById('modeFilter').value;
+  const sf = document.getElementById('stateFilter').value;
+  document.getElementById('clearSearch').classList.toggle('show', q.length > 0);
+  document.getElementById('resetFilter').style.display = (mf !== 'all' || sf !== 'all') ? 'inline-flex' : 'none';
+
+  return state.items.filter(it => {
+    if (sf !== 'all' && it.section !== sf) return false;
+    if (q && !(it.title || '').toLowerCase().includes(q) && !(it.identity || '').toLowerCase().includes(q) && !(it.processKey || '').toLowerCase().includes(q)) return false;
+    if (mf === 'icon' && !it.iconOnly) return false;
+    if (mf === 'label' && it.iconOnly) return false;
+    if (mf === 'stack' && it.stack !== 'stack') return false;
+    if (mf === 'plain' && (it.iconOnly || it.stack === 'stack')) return false;
+    return true;
+  });
+}
+
+function render(){
+  const badge = document.getElementById('statusBadge');
+  badge.textContent = state.applied ? '任务栏已生效' : '等待任务栏模块';
+  badge.classList.toggle('ok', !!state.applied);
+  applyTheme(state.theme || 'system');
+  document.querySelectorAll('#autoNewSeg button').forEach(b => b.classList.toggle('active', b.dataset.v === (state.autoNew || 'keep')));
+  document.getElementById('startupToggle').checked = !!state.startup;
+  document.getElementById('batchBtn').textContent = batchMode ? '完成选择' : '批量选择';
+  document.getElementById('batchBar').classList.toggle('show', batchMode);
+  document.getElementById('batchCount').textContent = `已选 ${selected.size} 项`;
+
+  const list = filteredItems();
+  const wrap = document.getElementById('listWrap');
+  if (!list.length){
+    wrap.innerHTML = '<div class="empty">没有匹配的应用</div>';
+    return;
+  }
+
+  const sections = [
+    ['live', '当前任务栏'],
+    ['history', '历史应用'],
+    ['saved', '其他已保存']
+  ];
+  let html = '';
+  for (const [sec, label] of sections){
+    const sub = list.filter(x => x.section === sec);
+    if (!sub.length) continue;
+    html += `<div class="section-hdr"><span>${label}</span><span>${sub.length}</span></div>`;
+    for (const it of sub){
+      const idEsc = encodeURIComponent(it.identity);
+      const isSel = selected.has(it.identity);
+      const ico = it.icon ? `<img class="app-ico" src="data:image/png;base64,${it.icon}">` : `<div class="app-ico"></div>`;
+      html += `<div class="row ${batchMode ? 'selectable' : ''} ${isSel ? 'selected' : ''}" data-id="${idEsc}" onclick="onRowClick(event,'${idEsc}')">`;
+      if (batchMode) html += `<input class="chk" type="checkbox" ${isSel ? 'checked' : ''}>`;
+      html += `${ico}<div class="app-meta"><div class="app-name">${esc(it.title || it.identity)}</div><div class="app-sub">${esc(it.processKey || it.identity)}${it.windows > 1 ? ` · ${it.windows} 个窗口` : ''}</div></div>`;
+      if (!batchMode){
+        html += `<div class="controls" onclick="event.stopPropagation()">
+          <div class="seg">
+            <button class="${!it.iconOnly ? 'active' : ''}" onclick="setRule('${idEsc}','icon',false)">显示标签</button>
+            <button class="${it.iconOnly ? 'active' : ''}" onclick="setRule('${idEsc}','icon',true)">仅图标</button>
+          </div>
+          <button class="pill ${it.stack === 'stack' ? 'active' : ''}" onclick="setRule('${idEsc}','stack',${it.stack !== 'stack'})">叠放</button>
+        </div>`;
+      }
+      html += `</div>`;
+    }
+  }
+  wrap.innerHTML = html;
+}
+
+function esc(s){ return String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
+function onRowClick(e, idEsc){
+  if (!batchMode) return;
+  const id = decodeURIComponent(idEsc);
+  if (selected.has(id)) selected.delete(id); else selected.add(id);
+  render();
+}
+function setRule(idEsc, field, val){
+  send({ cmd: 'setRule', identity: decodeURIComponent(idEsc), field, value: val });
+}
+function batchApply(field, val){
+  if (!selected.size) return;
+  send({ cmd: 'batchSet', identities: Array.from(selected), field, value: val });
+}
+function setTheme(v){ send({ cmd: 'setTheme', value: v }); }
+function setAutoNew(v){ send({ cmd: 'setAutoNew', value: v }); }
+function setStartup(v){ send({ cmd: 'setStartup', value: v }); }
+function cleanupAndExit(){ if (confirm('将关闭开机启动、清理运行缓存并退出配置器，规则与历史会保留。继续？')) send({ cmd: 'cleanupAndExit' }); }
+function openDrawer(id){
+  closeDrawers();
+  document.getElementById('mask').classList.add('show');
+  document.getElementById(id).classList.add('show');
+}
+function closeDrawers(){
+  document.getElementById('mask').classList.remove('show');
+  document.querySelectorAll('.drawer').forEach(d => d.classList.remove('show'));
+}
+function setTab(t){
+  document.querySelectorAll('#settingsDrawer .tabs button').forEach(b => b.classList.toggle('active', b.dataset.tab === t));
+  ['general','update','about'].forEach(k => document.getElementById('tab-' + k).style.display = k === t ? 'flex' : 'none');
+}
+function setPay(p){
+  document.getElementById('payAli').classList.toggle('active', p === 'alipay');
+  document.getElementById('payWx').classList.toggle('active', p === 'wechat');
+  document.getElementById('payLabel').textContent = p === 'alipay' ? '支付宝赞赏' : '微信赞赏';
+}
+function toggleAcc(btn){
+  const item = btn.parentElement;
+  const wasOpen = item.classList.contains('open');
+  item.parentElement.querySelectorAll('.acc-item').forEach(x => x.classList.remove('open'));
+  if (!wasOpen) item.classList.add('open');
+}
+
+document.getElementById('batchBtn').onclick = () => { batchMode = !batchMode; selected.clear(); render(); };
+document.getElementById('supportBtn').onclick = () => openDrawer('supportDrawer');
+document.getElementById('settingsBtn').onclick = () => openDrawer('settingsDrawer');
+document.getElementById('mask').onclick = closeDrawers;
+document.getElementById('searchInput').oninput = () => { selected.clear(); render(); };
+document.getElementById('clearSearch').onclick = () => { document.getElementById('searchInput').value = ''; selected.clear(); render(); };
+document.getElementById('modeFilter').onchange = () => { selected.clear(); render(); };
+document.getElementById('stateFilter').onchange = () => { selected.clear(); render(); };
+document.getElementById('resetFilter').onclick = () => { document.getElementById('modeFilter').value = 'all'; document.getElementById('stateFilter').value = 'all'; selected.clear(); render(); };
+document.getElementById('selectAllBtn').onclick = () => { filteredItems().forEach(x => selected.add(x.identity)); render(); };
+document.getElementById('batchClearBtn').onclick = () => {
+  if (!selected.size) return;
+  if (confirm(`确认清理选中的 ${selected.size} 项历史与规则？`)) {
+    send({ cmd: 'clearItems', identities: Array.from(selected) });
+    selected.clear();
+  }
+};
+window.addEventListener('keydown', e => { if (e.key === 'Escape') closeDrawers(); });
+
+if (window.chrome && window.chrome.webview) {
+  window.chrome.webview.addEventListener('message', e => {
+    if (e.data && e.data.type === 'state') {
+      state = e.data;
+      render();
+    }
+  });
+}
+send({ cmd: 'ready' });
+</script>
+</body>
+</html>

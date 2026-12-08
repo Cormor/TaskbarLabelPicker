@@ -1,0 +1,363 @@
+#include <windows.h>
+#include <shellapi.h>
+#include <shlwapi.h>
+
+#include <atomic>
+#include <string>
+
+#include "taskbar_backend.h"
+#include "webview2_min.h"
+
+#pragma comment(lib, "user32.lib")
+#pragma comment(lib, "gdi32.lib")
+#pragma comment(lib, "shell32.lib")
+
+namespace {
+
+constexpr wchar_t kWndClass[] = L"LixingTaskbarLabelPickerMainWnd";
+constexpr wchar_t kMutexName[] = L"Local\\Lixing.TaskbarLabelPicker.SingleInstance";
+constexpr UINT WM_TRAYICON = WM_USER + 1;
+constexpr UINT WM_REFRESH_UI = WM_USER + 2;
+constexpr UINT WM_SHOW_MAIN = WM_USER + 3;
+constexpr UINT WM_EXIT_APP = WM_USER + 99;
+constexpr UINT ID_TRAY_OPEN = 1001;
+constexpr UINT ID_TRAY_EXIT = 1002;
+constexpr int kResUiHtml = 102;
+constexpr int kResAppIcon = 1;
+
+HINSTANCE g_hInst = nullptr;
+HWND g_hwnd = nullptr;
+UINT g_wmTaskbarCreated = 0;
+NOTIFYICONDATAW g_nid{};
+TaskbarBackend* g_backend = nullptr;
+ICoreWebView2Controller* g_wvController = nullptr;
+ICoreWebView2* g_wv = nullptr;
+bool g_wvCreating = false;
+std::atomic<bool> g_exiting{false};
+
+std::wstring LoadEmbeddedHtml(HMODULE mod) {
+    HRSRC res = FindResourceW(mod, MAKEINTRESOURCEW(kResUiHtml), RT_RCDATA);
+    if (!res) return L"<h1>UI Resource Missing</h1>";
+    HGLOBAL loaded = LoadResource(mod, res);
+    if (!loaded) return L"<h1>UI Resource Load Failed</h1>";
+    const char* data = static_cast<const char*>(LockResource(loaded));
+    DWORD size = SizeofResource(mod, res);
+    if (!data || size == 0) return L"<h1>UI Empty</h1>";
+    int wlen = MultiByteToWideChar(CP_UTF8, 0, data, static_cast<int>(size), nullptr, 0);
+    std::wstring html(wlen, L'\0');
+    MultiByteToWideChar(CP_UTF8, 0, data, static_cast<int>(size), html.data(), wlen);
+    return html;
+}
+
+void PushStateToWebView() {
+    if (!g_wv || !g_backend) return;
+    std::wstring json = g_backend->BuildStateJson();
+    g_wv->PostWebMessageAsJson(json.c_str());
+}
+
+void ResizeWebView() {
+    if (!g_wvController || !g_hwnd) return;
+    RECT rc{};
+    GetClientRect(g_hwnd, &rc);
+    g_wvController->put_Bounds(rc);
+}
+
+// Simple COM ref-counted callback helpers
+class WebMessageHandler : public ICoreWebView2WebMessageReceivedEventHandler {
+    std::atomic<ULONG> ref_{1};
+public:
+    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** ppv) override {
+        if (riid == IID_IUnknown || riid == __uuidof(ICoreWebView2WebMessageReceivedEventHandler)) {
+            *ppv = this;
+            AddRef();
+            return S_OK;
+        }
+        *ppv = nullptr;
+        return E_NOINTERFACE;
+    }
+    ULONG STDMETHODCALLTYPE AddRef() override { return ++ref_; }
+    ULONG STDMETHODCALLTYPE Release() override {
+        ULONG r = --ref_;
+        if (r == 0) delete this;
+        return r;
+    }
+    HRESULT STDMETHODCALLTYPE Invoke(ICoreWebView2*, ICoreWebView2WebMessageReceivedEventArgs* args) override {
+        LPWSTR json = nullptr;
+        if (SUCCEEDED(args->get_WebMessageAsJson(&json)) && json) {
+            if (g_backend) {
+                g_backend->HandleWebMessage(json, g_hwnd);
+                PushStateToWebView();
+            }
+            CoTaskMemFree(json);
+        }
+        return S_OK;
+    }
+};
+
+class ControllerCompletedHandler : public ICoreWebView2CreateCoreWebView2ControllerCompletedHandler {
+    std::atomic<ULONG> ref_{1};
+public:
+    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** ppv) override {
+        if (riid == IID_IUnknown || riid == __uuidof(ICoreWebView2CreateCoreWebView2ControllerCompletedHandler)) {
+            *ppv = this;
+            AddRef();
+            return S_OK;
+        }
+        *ppv = nullptr;
+        return E_NOINTERFACE;
+    }
+    ULONG STDMETHODCALLTYPE AddRef() override { return ++ref_; }
+    ULONG STDMETHODCALLTYPE Release() override {
+        ULONG r = --ref_;
+        if (r == 0) delete this;
+        return r;
+    }
+    HRESULT STDMETHODCALLTYPE Invoke(HRESULT hr, ICoreWebView2Controller* controller) override {
+        g_wvCreating = false;
+        if (FAILED(hr) || !controller) return S_OK;
+        g_wvController = controller;
+        g_wvController->AddRef();
+        g_wvController->get_CoreWebView2(&g_wv);
+        if (g_wv) {
+            ICoreWebView2Settings* settings = nullptr;
+            if (SUCCEEDED(g_wv->get_Settings(&settings)) && settings) {
+                settings->put_AreDefaultContextMenusEnabled(FALSE);
+                settings->put_IsStatusBarEnabled(FALSE);
+                settings->Release();
+            }
+            EventRegistrationToken tok{};
+            auto* msgHandler = new WebMessageHandler();
+            g_wv->add_WebMessageReceived(msgHandler, &tok);
+            msgHandler->Release();
+
+            ResizeWebView();
+            g_wvController->put_IsVisible(TRUE);
+            std::wstring html = LoadEmbeddedHtml(g_hInst);
+            g_wv->NavigateToString(html.c_str());
+        }
+        return S_OK;
+    }
+};
+
+class EnvCompletedHandler : public ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler {
+    std::atomic<ULONG> ref_{1};
+public:
+    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** ppv) override {
+        if (riid == IID_IUnknown || riid == __uuidof(ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler)) {
+            *ppv = this;
+            AddRef();
+            return S_OK;
+        }
+        *ppv = nullptr;
+        return E_NOINTERFACE;
+    }
+    ULONG STDMETHODCALLTYPE AddRef() override { return ++ref_; }
+    ULONG STDMETHODCALLTYPE Release() override {
+        ULONG r = --ref_;
+        if (r == 0) delete this;
+        return r;
+    }
+    HRESULT STDMETHODCALLTYPE Invoke(HRESULT hr, ICoreWebView2Environment* env) override {
+        if (FAILED(hr) || !env || !g_hwnd) {
+            g_wvCreating = false;
+            return S_OK;
+        }
+        auto* ctrlHandler = new ControllerCompletedHandler();
+        env->CreateCoreWebView2Controller(g_hwnd, ctrlHandler);
+        ctrlHandler->Release();
+        return S_OK;
+    }
+};
+
+void EnsureWebViewCreated() {
+    if (g_wv || g_wvCreating || !g_hwnd || !g_backend) return;
+    g_wvCreating = true;
+    std::wstring userData = g_backend->GetRuntimeDir() + L"\\wv2";
+    auto* envHandler = new EnvCompletedHandler();
+    HRESULT hr = CreateSystemWebView2Environment(userData.c_str(), envHandler);
+    envHandler->Release();
+    if (FAILED(hr)) {
+        g_wvCreating = false;
+    }
+}
+
+void AddTrayIcon(HWND hwnd) {
+    ZeroMemory(&g_nid, sizeof(g_nid));
+    g_nid.cbSize = sizeof(g_nid);
+    g_nid.hWnd = hwnd;
+    g_nid.uID = 1;
+    g_nid.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP;
+    g_nid.uCallbackMessage = WM_TRAYICON;
+    g_nid.hIcon = LoadIconW(g_hInst, MAKEINTRESOURCEW(kResAppIcon));
+    if (!g_nid.hIcon) g_nid.hIcon = LoadIconW(nullptr, IDI_APPLICATION);
+    wcscpy_s(g_nid.szTip, L"任务栏标签");
+    Shell_NotifyIconW(NIM_ADD, &g_nid);
+}
+
+void ShowTrayMenu(HWND hwnd) {
+    HMENU menu = CreatePopupMenu();
+    bool active = g_backend && g_backend->IsHookActive();
+    AppendMenuW(menu, MF_STRING | MF_DISABLED | MF_GRAYED, 0,
+                active ? L"状态：任务栏已生效" : L"状态：等待任务栏模块");
+    AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+    AppendMenuW(menu, MF_STRING, ID_TRAY_OPEN, L"打开配置器");
+    AppendMenuW(menu, MF_STRING, ID_TRAY_EXIT, L"退出配置器");
+
+    POINT pt{};
+    GetCursorPos(&pt);
+    SetForegroundWindow(hwnd);
+    UINT cmd = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON, pt.x, pt.y, 0, hwnd, nullptr);
+    DestroyMenu(menu);
+
+    if (cmd == ID_TRAY_OPEN) {
+        PostMessageW(hwnd, WM_SHOW_MAIN, 1, 0);
+    } else if (cmd == ID_TRAY_EXIT) {
+        PostMessageW(hwnd, WM_EXIT_APP, 0, 0);
+    }
+}
+
+void ShowMainWindow(bool activate) {
+    if (!g_hwnd) return;
+    EnsureWebViewCreated();
+    ShowWindow(g_hwnd, activate ? SW_SHOWNORMAL : SW_SHOWNOACTIVATE);
+    if (activate) {
+        SetForegroundWindow(g_hwnd);
+    }
+    PushStateToWebView();
+}
+
+DWORD WINAPI ProfileWatchThread(LPVOID) {
+    if (!g_backend) return 0;
+    HANDLE hChange = FindFirstChangeNotificationW(
+        g_backend->GetProfileDir().c_str(), FALSE,
+        FILE_NOTIFY_CHANGE_LAST_WRITE | FILE_NOTIFY_CHANGE_FILE_NAME);
+    if (hChange == INVALID_HANDLE_VALUE) return 0;
+    while (!g_exiting) {
+        DWORD w = WaitForSingleObject(hChange, 1000);
+        if (w == WAIT_OBJECT_0) {
+            if (g_hwnd && IsWindowVisible(g_hwnd)) {
+                PostMessageW(g_hwnd, WM_REFRESH_UI, 0, 0);
+            }
+            if (!FindNextChangeNotification(hChange)) break;
+        }
+    }
+    FindCloseChangeNotification(hChange);
+    return 0;
+}
+
+LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+    if (msg == g_wmTaskbarCreated && g_wmTaskbarCreated != 0) {
+        AddTrayIcon(hwnd);
+        if (g_backend) g_backend->EnsureHookInjected(g_hInst);
+        return 0;
+    }
+    switch (msg) {
+        case WM_GETMINMAXINFO: {
+            auto* mmi = reinterpret_cast<MINMAXINFO*>(lp);
+            mmi->ptMinTrackSize.x = 560;
+            mmi->ptMinTrackSize.y = 500;
+            return 0;
+        }
+        case WM_SIZE:
+            ResizeWebView();
+            return 0;
+        case WM_TRAYICON:
+            if (lp == WM_LBUTTONDBLCLK) {
+                ShowMainWindow(true);
+            } else if (lp == WM_RBUTTONUP || lp == WM_CONTEXTMENU) {
+                ShowTrayMenu(hwnd);
+            }
+            return 0;
+        case WM_SHOW_MAIN:
+            ShowMainWindow(wp != 0);
+            return 0;
+        case WM_REFRESH_UI:
+            PushStateToWebView();
+            return 0;
+        case WM_CLOSE:
+            ShowWindow(hwnd, SW_HIDE);
+            return 0;
+        case WM_EXIT_APP:
+            g_exiting = true;
+            Shell_NotifyIconW(NIM_DELETE, &g_nid);
+            if (g_wvController) {
+                g_wvController->Close();
+                g_wvController->Release();
+                g_wvController = nullptr;
+            }
+            if (g_wv) {
+                g_wv->Release();
+                g_wv = nullptr;
+            }
+            DestroyWindow(hwnd);
+            PostQuitMessage(0);
+            return 0;
+        default:
+            return DefWindowProcW(hwnd, msg, wp, lp);
+    }
+}
+
+}  // namespace
+
+int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR cmdLine, int) {
+    SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+
+    bool trayOnly = (cmdLine && wcsstr(cmdLine, L"--tray") != nullptr);
+    bool noActivate = (cmdLine && wcsstr(cmdLine, L"--open-without-activation") != nullptr);
+
+    HANDLE hMutex = CreateMutexW(nullptr, TRUE, kMutexName);
+    if (GetLastError() == ERROR_ALREADY_EXISTS) {
+        HWND existing = FindWindowW(kWndClass, nullptr);
+        if (existing && !trayOnly) {
+            PostMessageW(existing, WM_SHOW_MAIN, noActivate ? 0 : 1, 0);
+        }
+        if (hMutex) CloseHandle(hMutex);
+        CoUninitialize();
+        return 0;
+    }
+
+    g_hInst = hInst;
+    g_wmTaskbarCreated = RegisterWindowMessageW(L"TaskbarCreated");
+
+    TaskbarBackend backend;
+    g_backend = &backend;
+    backend.EnsureHookInjected(hInst);
+
+    WNDCLASSEXW wc{};
+    wc.cbSize = sizeof(wc);
+    wc.lpfnWndProc = WndProc;
+    wc.hInstance = hInst;
+    wc.hIcon = LoadIconW(hInst, MAKEINTRESOURCEW(kResAppIcon));
+    wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+    wc.hbrBackground = reinterpret_cast<HBRUSH>(COLOR_WINDOW + 1);
+    wc.lpszClassName = kWndClass;
+    RegisterClassExW(&wc);
+
+    g_hwnd = CreateWindowExW(0, kWndClass, L"任务栏标签",
+                             WS_OVERLAPPEDWINDOW,
+                             CW_USEDEFAULT, CW_USEDEFAULT, 760, 620,
+                             nullptr, nullptr, hInst, nullptr);
+
+    AddTrayIcon(g_hwnd);
+    HANDLE hWatch = CreateThread(nullptr, 0, ProfileWatchThread, nullptr, 0, nullptr);
+
+    if (!trayOnly) {
+        ShowMainWindow(!noActivate);
+    }
+
+    MSG msg{};
+    while (GetMessageW(&msg, nullptr, 0, 0) > 0) {
+        TranslateMessage(&msg);
+        DispatchMessageW(&msg);
+    }
+
+    g_exiting = true;
+    if (hWatch) {
+        WaitForSingleObject(hWatch, 1500);
+        CloseHandle(hWatch);
+    }
+    if (hMutex) CloseHandle(hMutex);
+    CoUninitialize();
+    return 0;
+}

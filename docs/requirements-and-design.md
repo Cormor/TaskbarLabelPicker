@@ -16,8 +16,10 @@ Windows 的任务栏全局合并设置不能表达「常用应用仅图标，其
 - 开机启动和自动安装已验证更新是独立的二值设置，以 `LixingSwitch(fullWidth = true)` 让标签及整行均可操作。读取中、不适用或写入忙时按各自业务状态禁用；开机启动只操作本应用的 Windows 登录登记，更新只处理经签名校验的版本。
 - 批量模式下，可选应用整行是一个复选目标，应用名、空白和标记均可点选；同一行只有一个复选语义，以整行反馈悬停、按下及键盘焦点。不可选行与忙碌行不接受操作。全选仅作用于当前可选结果；筛选变化清除选中项。批量设定沿用单项规则，清理先列出范围再就地确认；程序级共用规则可能影响同一程序的其他应用。
 
-## Windhawk、数据和进程边界
+## 轻量原生架构、数据与进程边界
 
-- Compose 配置器经 `TaskbarBridge` 读取可见任务栏、历史和规则，由 Windows 任务栏变化与规则文件通知触发更新。设置仅图标会打开叠放；关闭仅图标时，只恢复由该动作自动开启且未被手动接管的叠放。未覆盖的叠放跟随系统，读不到时明确显示未知。新应用策略只影响首次出现、无历史和已有设置的应用。
-- Windhawk 模块在 Explorer 上应用任务栏规则；`applied` 以桥接状态命令的实际返回为准。规则 `rules.dat`、历史 `history/` 与常规偏好留在 `%USERPROFILE%\.lixing\TaskbarLabelPicker`，不进入离线安装包，也不因原位升级或卸载而移除。
-- 主窗口关闭回到托盘。正式 `TaskbarLabelPickerLauncher.exe` 负责配置器和专用 Windhawk 的运行入口；登录启动经相同启动器带 `--tray`，普通启动不带。调用方在临时 Windows Job 内时，启动器交给本地 WMI 进程服务另起普通或托盘入口，让配置器、桥接和专用 Windhawk 不随调用方清理而退出。自动化可由 WMI 直接带 `--open-without-activation` 启动正式入口，主窗口可见且不主动要求前台焦点。运行验收读回实际进程、父链与 Job 归属、主窗口可见性和模块状态；离屏交互测试不操作用户桌面。
+- **单文件免安装交付（< 1 MB）**：应用以单个免安装可执行文件 `TaskbarLabelPicker.exe`（Windows 11 x64，体积严格控制在 1 MB 以内）交付，直接运行无需安装向导或外部运行时包，不再携带 JVM/Compose 运行时与完整 Windhawk 发行版。
+- **自研轻量任务栏 Hook 引擎**：单文件内嵌轻量原生 C++ Hook DLL（基于 MinHook 与 Windows 原生 DbgHelp/WinHTTP 按需解析 `taskbar.dll` / `Taskbar.View.dll` 符号），首次解析后仅将所需符号偏移缓存到 `%USERPROFILE%\.lixing\TaskbarLabelPicker\symbols\`，不长期留存大体积 PDB；运行时自动释放到 `%LOCALAPPDATA%\Lixing\TaskbarLabelPicker\runtime\` 并注入 `explorer.exe`，监听 `TaskbarCreated` 在资源管理器重启后自动恢复。
+- **按需加载 WebView2 界面与原生桥接**：主程序内置 Windows UI Automation 任务栏读取、规则/历史读写、系统托盘与中文菜单，不再启动独立 `TaskbarBridge.exe`。常驻托盘时不创建 WebView2；仅在打开主窗口时调用 Windows 11 系统自带的 WebView2 Runtime 渲染界面（复用砺行设计系统样式与全部交互）。
+- **数据兼容与移除**：规则 `rules.dat`、已应用确认 `applied.dat`、别名 `aliases.dat`、历史 `history/` 与主题 `theme.dat` 沿用 `%USERPROFILE%\.lixing\TaskbarLabelPicker`，与旧版无缝兼容。开机启动由主程序直接登记/清理当前可执行文件路径的 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`（带 `--tray` 参数，初始关闭）。退出配置器或移除单文件时，可经「设置 → 常规」关闭开机启动并清理运行态缓存；删除单文件即可完成移除，用户规则与历史默认保留。
+- 主窗口关闭回到托盘。支持 `--tray`（静默常驻托盘）与 `--open-without-activation`（打开主窗口但不抢占前台焦点）。运行验收核对单文件体积（< 1 MB）、真实启动与托盘常驻、任务栏列表与规则生效、以及不抢占用户桌面焦点。

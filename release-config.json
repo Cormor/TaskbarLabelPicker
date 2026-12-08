@@ -1,11 +1,11 @@
 {
   "appId": "TaskbarLabelPicker",
   "repo": "Cormor/TaskbarLabelPicker",
-  "currentVersion": "0.1.14",
+  "currentVersion": "0.2.0",
   "channel": "stable",
   "platform": "win32",
   "arch": "x64",
-  "setupFilename": "TaskbarLabelPicker-{version}-x64-Setup.exe",
+  "setupFilename": "TaskbarLabelPicker-{version}-x64.exe",
   "setupArguments": [
     "/S",
     "/UPDATE"

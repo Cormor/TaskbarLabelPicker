@@ -24,7 +24,8 @@
 
 ## 安装和使用
 
-- 双击 `TaskbarLabelPicker-<版本>-x64-Setup.exe` 安装到当前 Windows 用户。从开始菜单搜索「任务栏标签」打开配置器。安装包固定安装到当前用户的 `%LOCALAPPDATA%\Programs\TaskbarLabelPicker`，包含应用运行时和专用 Windhawk 后台。目标平台为 Windows 11 x64，本机实测 25H2（26200.7623）。
+- **原生单文件免安装版（< 1 MB，推荐）**：直接运行 `native-v2\build\TaskbarLabelPicker.exe`（约 650 KB），无需安装向导，不依赖 JVM/Compose 或外部 Windhawk 运行时。内嵌轻量任务栏 Hook DLL 与 WebView2 界面（复用 Windows 11 系统自带 WebView2 Runtime），支持 `--tray` 静默托盘启动与 `--open-without-activation` 无焦点打开；开机启动初始关闭，可在「设置 → 常规」中一键切换或清理启动项与运行缓存，删除单文件即可完成移除（规则与历史保留在 `%USERPROFILE%\.lixing\TaskbarLabelPicker`）。
+- **旧版安装版**：双击 `TaskbarLabelPicker-<版本>-x64-Setup.exe` 安装到当前 Windows 用户。从开始菜单搜索「任务栏标签」打开配置器。安装包固定安装到当前用户的 `%LOCALAPPDATA%\Programs\TaskbarLabelPicker`，包含应用运行时和专用 Windhawk 后台。目标平台为 Windows 11 x64，本机实测 25H2（26200.7623）。
 - 登录启动初始关闭。可在安装界面选择，也可在配置器的「设置 → 常规」中切换「开机启动」。配置器以当前运行目录与系统已安装应用登记一致为依据，并读回实际启动登记。开启后登录只启动到托盘，双击托盘图标或从开始菜单打开主窗口。
 - 普通和批量选择模式的「支持开发」都可一步打开右侧抽屉，切换支付宝或微信；深色主题可选择「标准白底扫码」。「设置」在同一窗口打开抽屉，分为「常规」「更新」「说明」。「常规」可切换跟随系统、深色或浅色；「更新」可检查签名更新、查看变更并安装，自动安装默认关闭。按 Esc 或点击抽屉外即可返回列表。
 - 右键托盘图标可查看状态、打开配置器或退出配置器。需要停用模块时，使用 Windows「设置 → 应用 → 已安装的应用 → 任务栏标签」卸载。

@@ -1,0 +1,82 @@
+#pragma once
+#include <windows.h>
+
+#include <initializer_list>
+#include <string>
+#include <unordered_map>
+#include <vector>
+
+#include "minhook_x64.h"
+#include "symbol_resolver.h"
+
+inline void Wh_Log(const wchar_t* /*fmt*/, ...) {}
+
+inline BOOL Wh_ApplyHookOperations() {
+    return MiniHook::EnableAllHooks() ? TRUE : FALSE;
+}
+
+namespace WindhawkUtils {
+
+template <typename T>
+inline bool SetFunctionHook(T target, T detour, T* original) {
+    return MiniHook::CreateHook(reinterpret_cast<void*>(target),
+                                reinterpret_cast<void*>(detour),
+                                reinterpret_cast<void**>(original));
+}
+
+struct SYMBOL_HOOK {
+    std::vector<std::wstring> symbols;
+    void** pOriginalFunction = nullptr;
+    void* hookFunction = nullptr;
+    bool optional = false;
+
+    SYMBOL_HOOK(std::initializer_list<const wchar_t*> syms,
+                void* pOrig,
+                void* pHook = nullptr,
+                bool isOptional = false)
+        : pOriginalFunction(reinterpret_cast<void**>(pOrig)),
+          hookFunction(pHook),
+          optional(isOptional) {
+        for (const wchar_t* s : syms) {
+            if (s) symbols.emplace_back(s);
+        }
+    }
+};
+
+inline bool HookSymbols(HMODULE module, const SYMBOL_HOOK* hooks, size_t count) {
+    std::vector<std::wstring> allNames;
+    for (size_t i = 0; i < count; ++i) {
+        for (const auto& s : hooks[i].symbols) {
+            allNames.push_back(s);
+        }
+    }
+
+    std::unordered_map<std::wstring, void*> resolved;
+    SymbolResolver::ResolveModuleSymbols(module, allNames, resolved);
+
+    for (size_t i = 0; i < count; ++i) {
+        void* addr = nullptr;
+        for (const auto& s : hooks[i].symbols) {
+            auto it = resolved.find(s);
+            if (it != resolved.end() && it->second) {
+                addr = it->second;
+                break;
+            }
+        }
+        if (!addr) {
+            if (hooks[i].optional) continue;
+            return false;
+        }
+        if (hooks[i].hookFunction) {
+            if (!MiniHook::CreateHook(addr, hooks[i].hookFunction, hooks[i].pOriginalFunction)) {
+                if (hooks[i].optional) continue;
+                return false;
+            }
+        } else if (hooks[i].pOriginalFunction) {
+            *hooks[i].pOriginalFunction = addr;
+        }
+    }
+    return true;
+}
+
+}  // namespace WindhawkUtils

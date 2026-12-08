@@ -1,0 +1,30 @@
+#include <windows.h>
+
+1 ICON "..\\..\\resources\\windows-x64\\taskbar-label-picker.ico"
+101 RCDATA "..\\build\\taskbar-hook.dll"
+102 RCDATA "ui.html"
+
+1 VERSIONINFO
+FILEVERSION 0,2,0,0
+PRODUCTVERSION 0,2,0,0
+FILEOS 0x40004L
+FILETYPE 0x1L
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "080404B0"
+        BEGIN
+            VALUE "CompanyName", "Lixing"
+            VALUE "FileDescription", "任务栏标签（单文件轻量版）"
+            VALUE "FileVersion", "0.2.0"
+            VALUE "InternalName", "TaskbarLabelPicker"
+            VALUE "OriginalFilename", "TaskbarLabelPicker.exe"
+            VALUE "ProductName", "任务栏标签"
+            VALUE "ProductVersion", "0.2.0"
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x0804, 1200
+    END
+END
