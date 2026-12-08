@@ -21,8 +21,10 @@ DWORD WINAPI LifecycleThread(LPVOID) {
 
     wchar_t eventName[128]{};
     swprintf_s(eventName, L"Local\\Lixing.TaskbarLabelPicker.Unload.%lu", GetCurrentProcessId());
-    HANDLE unloadEvent = CreateEventW(nullptr, TRUE, FALSE, eventName);
+    HANDLE unloadEvent = CreateEventW(nullptr, FALSE, FALSE, eventName);
     if (unloadEvent) {
+        // Clear any stale signal left over from a prior version unloading in the same explorer PID.
+        ResetEvent(unloadEvent);
         WaitForSingleObject(unloadEvent, INFINITE);
         CloseHandle(unloadEvent);
     }

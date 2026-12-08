@@ -3,6 +3,7 @@
 #include <setupapi.h>
 #include <shlobj.h>
 #include <shlwapi.h>
+#include <tlhelp32.h>
 #include <uiautomation.h>
 #include <wincodec.h>
 #include <wincrypt.h>
@@ -297,18 +298,58 @@ std::wstring GetProcessPathFromHwnd(HWND hwnd) {
     return res;
 }
 
+bool IsModuleLoadedInProcess(DWORD pid, const std::wstring& moduleFileNameLower) {
+    HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPMODULE | TH32CS_SNAPMODULE32, pid);
+    if (snap == INVALID_HANDLE_VALUE) return false;
+    MODULEENTRY32W me{sizeof(me)};
+    bool found = false;
+    if (Module32FirstW(snap, &me)) {
+        do {
+            if (ToLower(me.szModule) == moduleFileNameLower) {
+                found = true;
+                break;
+            }
+        } while (Module32NextW(snap, &me));
+    }
+    CloseHandle(snap);
+    return found;
+}
+
+void CleanupOldHookDlls(const std::wstring& runtimeDir, const std::wstring& keepNameLower) {
+    WIN32_FIND_DATAW fd{};
+    HANDLE hFind = FindFirstFileW((runtimeDir + L"\\taskbar-hook*.dll*").c_str(), &fd);
+    if (hFind == INVALID_HANDLE_VALUE) return;
+    do {
+        if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) continue;
+        if (ToLower(fd.cFileName) == keepNameLower) continue;
+        DeleteFileW((runtimeDir + L"\\" + fd.cFileName).c_str());
+    } while (FindNextFileW(hFind, &fd));
+    FindClose(hFind);
+}
+
+struct TlpCabContext {
+    const std::wstring* dir = nullptr;
+    bool skippedAny = false;
+};
+
 UINT CALLBACK TlpCabCallback(PVOID ctx, UINT notif, UINT_PTR p1, UINT_PTR) {
     if (notif == SPFILENOTIFY_FILEINCABINET) {
         auto* info = reinterpret_cast<FILE_IN_CABINET_INFO_W*>(p1);
-        auto* dir = static_cast<const std::wstring*>(ctx);
-        std::wstring dst = *dir + L"\\" + info->NameInCabinet;
-        // If target file (e.g. taskbar-hook.dll) is locked by explorer.exe, skip it instead of aborting the whole CAB extraction.
+        auto* cabCtx = static_cast<TlpCabContext*>(ctx);
+        std::wstring dst = *cabCtx->dir + L"\\" + info->NameInCabinet;
         if (GetFileAttributesW(dst.c_str()) != INVALID_FILE_ATTRIBUTES) {
             HANDLE test = CreateFileW(dst.c_str(), GENERIC_WRITE, 0, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
             if (test == INVALID_HANDLE_VALUE) {
-                return FILEOP_SKIP;
+                // Windows allows renaming a loaded DLL so the new version can take its place cleanly.
+                std::wstring moved = dst + L".old";
+                DeleteFileW(moved.c_str());
+                if (!MoveFileExW(dst.c_str(), moved.c_str(), MOVEFILE_REPLACE_EXISTING)) {
+                    cabCtx->skippedAny = true;
+                    return FILEOP_SKIP;
+                }
+            } else {
+                CloseHandle(test);
             }
-            CloseHandle(test);
         }
         wcscpy_s(info->FullTargetName, MAX_PATH, dst.c_str());
         return FILEOP_DOIT;
@@ -348,16 +389,23 @@ bool TaskbarBackend::IsHookActive() const {
 }
 
 bool TaskbarBackend::EnsureHookInjected(HMODULE selfModule) {
+    std::wstring versionedDllName = L"taskbar-hook.dll";
     HRSRC res = FindResourceW(selfModule, MAKEINTRESOURCEW(kResHookDll), RT_RCDATA);
     if (res) {
         HGLOBAL loaded = LoadResource(selfModule, res);
         const void* data = loaded ? LockResource(loaded) : nullptr;
         DWORD size = SizeofResource(selfModule, res);
         if (data && size > 0) {
+            // Versioned DLL filename avoids Windows loader refcount/lock collisions with any prior DLL in explorer.exe.
+            wchar_t vbuf[64]{};
+            swprintf_s(vbuf, L"taskbar-hook-%lu.dll", size);
+            versionedDllName = vbuf;
+            std::wstring versionedDllPath = runtimeDir_ + L"\\" + versionedDllName;
             std::wstring markerPath = runtimeDir_ + L"\\.payload_size";
             std::wstring uiFile = runtimeDir_ + L"\\ui.html";
             bool needExtract = true;
-            if (GetFileAttributesW(uiFile.c_str()) != INVALID_FILE_ATTRIBUTES) {
+            if (GetFileAttributesW(uiFile.c_str()) != INVALID_FILE_ATTRIBUTES &&
+                GetFileAttributesW(versionedDllPath.c_str()) != INVALID_FILE_ATTRIBUTES) {
                 HANDLE mf = CreateFileW(markerPath.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
                 if (mf != INVALID_HANDLE_VALUE) {
                     DWORD prevSize = 0, rd = 0;
@@ -368,25 +416,49 @@ bool TaskbarBackend::EnsureHookInjected(HMODULE selfModule) {
                 }
             }
             if (needExtract) {
-                // If an older hook DLL is loaded in explorer.exe, gracefully unload it first so new DLL can overwrite cleanly.
+                // Gracefully unload any older hook DLL before activating the new versioned DLL.
                 UnloadHook();
-                Sleep(400);
+                DWORD explorerPid = 0;
+                if (HWND tray = FindWindowW(L"Shell_TrayWnd", nullptr)) {
+                    GetWindowThreadProcessId(tray, &explorerPid);
+                }
+                wchar_t evName[128]{};
+                if (explorerPid) {
+                    swprintf_s(evName, L"Local\\Lixing.TaskbarLabelPicker.Unload.%lu", explorerPid);
+                }
+                for (int waitMs = 0; waitMs < 2500; waitMs += 100) {
+                    bool eventGone = true;
+                    if (explorerPid) {
+                        HANDLE hEv = OpenEventW(SYNCHRONIZE, FALSE, evName);
+                        if (hEv) {
+                            CloseHandle(hEv);
+                            eventGone = false;
+                        }
+                    }
+                    if (eventGone && !IsHookActive()) break;
+                    Sleep(100);
+                }
                 std::wstring cabPath = runtimeDir_ + L"\\payload.cab";
                 HANDLE f = CreateFileW(cabPath.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_TEMPORARY, nullptr);
                 if (f != INVALID_HANDLE_VALUE) {
                     DWORD written = 0;
                     WriteFile(f, data, size, &written, nullptr);
                     CloseHandle(f);
-                    if (SetupIterateCabinetW(cabPath.c_str(), 0, TlpCabCallback, &runtimeDir_)) {
-                        HANDLE mf = CreateFileW(markerPath.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_HIDDEN, nullptr);
-                        if (mf != INVALID_HANDLE_VALUE) {
-                            DWORD w = 0;
-                            WriteFile(mf, &size, sizeof(size), &w, nullptr);
-                            CloseHandle(mf);
+                    TlpCabContext cabCtx{&runtimeDir_, false};
+                    if (SetupIterateCabinetW(cabPath.c_str(), 0, TlpCabCallback, &cabCtx)) {
+                        std::wstring extractedDll = runtimeDir_ + L"\\taskbar-hook.dll";
+                        if (CopyFileW(extractedDll.c_str(), versionedDllPath.c_str(), FALSE)) {
+                            HANDLE mf = CreateFileW(markerPath.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_HIDDEN, nullptr);
+                            if (mf != INVALID_HANDLE_VALUE) {
+                                DWORD w = 0;
+                                WriteFile(mf, &size, sizeof(size), &w, nullptr);
+                                CloseHandle(mf);
+                            }
                         }
                     }
                     DeleteFileW(cabPath.c_str());
                 }
+                CleanupOldHookDlls(runtimeDir_, ToLower(versionedDllName));
             }
         }
     }
@@ -394,12 +466,17 @@ bool TaskbarBackend::EnsureHookInjected(HMODULE selfModule) {
     if (IsHookActive()) return true;
     HWND tray = FindWindowW(L"Shell_TrayWnd", nullptr);
     if (!tray) return false;
-    std::wstring dllPath = runtimeDir_ + L"\\taskbar-hook.dll";
+    std::wstring dllPath = runtimeDir_ + L"\\" + versionedDllName;
     if (GetFileAttributesW(dllPath.c_str()) == INVALID_FILE_ATTRIBUTES) return false;
 
     DWORD explorerPid = 0;
     GetWindowThreadProcessId(tray, &explorerPid);
     if (!explorerPid) return false;
+
+    // Never call LoadLibraryW twice on the same versioned DLL in the same explorer.exe (prevents refcount >= 2).
+    if (IsModuleLoadedInProcess(explorerPid, ToLower(versionedDllName))) {
+        return true;
+    }
 
     HANDLE hProc = OpenProcess(PROCESS_CREATE_THREAD | PROCESS_QUERY_INFORMATION |
                                PROCESS_VM_OPERATION | PROCESS_VM_WRITE | PROCESS_VM_READ,
@@ -758,17 +835,83 @@ std::wstring TaskbarBackend::BuildStateJson() {
         }
     };
 
-    auto items = EnumLiveItems();
-    std::unordered_set<std::wstring> seen;
+    // Preload history entries first so live items with Appid-only AutomationId can reuse icons after explorer restarts.
+    struct HistEntry { TaskbarItem item; long long lastSeen = 0; };
+    std::vector<HistEntry> rawHist;
+    std::unordered_map<std::wstring, std::wstring> iconFallback;
     std::wstring histDir = profileDir_ + L"\\history";
     SHCreateDirectoryExW(nullptr, histDir.c_str(), nullptr);
+    {
+        WIN32_FIND_DATAW fd{};
+        HANDLE hFind = FindFirstFileW((histDir + L"\\*.entry").c_str(), &fd);
+        if (hFind != INVALID_HANDLE_VALUE) {
+            do {
+                if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) continue;
+                std::ifstream f(histDir + L"\\" + fd.cFileName, std::ios::binary);
+                if (!f.is_open()) continue;
+                std::string line;
+                if (std::getline(f, line)) {
+                    if (!line.empty() && line.back() == '\r') line.pop_back();
+                    std::vector<std::string> parts;
+                    size_t start = 0;
+                    for (size_t i = 0; i <= line.size(); ++i) {
+                        if (i == line.size() || line[i] == '\t') {
+                            parts.push_back(line.substr(start, i - start));
+                            start = i + 1;
+                        }
+                    }
+                    if (parts.size() >= 5) {
+                        std::wstring id = Base64DecodeUtf8(parts[1]);
+                        if (!id.empty()) {
+                            HistEntry he{};
+                            he.item.section = L"history";
+                            he.item.title = Base64DecodeUtf8(parts[0]);
+                            he.item.identity = id;
+                            he.item.processKey = Base64DecodeUtf8(parts[2]);
+                            he.item.iconBase64 = Utf8ToWide(parts[3]);
+                            he.item.windows = 0;
+                            resolveRuleState(he.item);
+                            he.lastSeen = _atoi64(parts[4].c_str());
+                            if (!he.item.iconBase64.empty()) {
+                                iconFallback[ToLower(he.item.identity)] = he.item.iconBase64;
+                                if (!he.item.processKey.empty()) {
+                                    iconFallback[ToLower(he.item.processKey)] = he.item.iconBase64;
+                                }
+                            }
+                            rawHist.push_back(std::move(he));
+                        }
+                    }
+                }
+            } while (FindNextFileW(hFind, &fd));
+            FindClose(hFind);
+        }
+    }
+
+    auto items = EnumLiveItems();
+    std::unordered_set<std::wstring> seen;
     const long long nowMs = CurrentUnixMs();
 
     for (auto& it : items) {
         resolveRuleState(it);
         std::wstring lowId = ToLower(it.identity);
+        std::wstring lowProc = ToLower(it.processKey);
+        if (it.iconBase64.empty()) {
+            // Try extracting icon from resolved exe path (e.g. from aliases.dat for Appid-only pinned buttons).
+            std::wstring exePath = it.processKey;
+            if (exePath.rfind(L"path:", 0) == 0 || exePath.rfind(L"PATH:", 0) == 0) {
+                exePath = exePath.substr(5);
+            }
+            if (exePath.find(L":\\") != std::wstring::npos) {
+                it.iconBase64 = ExtractAppIconBase64(nullptr, exePath, lowId);
+            }
+            if (it.iconBase64.empty()) {
+                auto fit = iconFallback.find(lowId);
+                if (fit == iconFallback.end() && !lowProc.empty()) fit = iconFallback.find(lowProc);
+                if (fit != iconFallback.end()) it.iconBase64 = fit->second;
+            }
+        }
         seen.insert(lowId);
-        if (!it.processKey.empty()) seen.insert(ToLower(it.processKey));
+        if (!lowProc.empty()) seen.insert(lowProc);
 
         // Persist/refresh live taskbar item into history/<SHA256(lowId)>.entry with latest LastSeenUnixMs
         bool shouldWrite = false;
@@ -801,47 +944,6 @@ std::wstring TaskbarBackend::BuildStateJson() {
         }
     }
 
-    // Load history/*.entry (5-field TSV: Base64(Title)\tBase64(Identity)\tBase64(ProcessKey)\tIconBase64\tLastSeenUnixMs)
-    // Read all entries first, sort by LastSeenUnixMs descending (most recent first), then deduplicate.
-    struct HistEntry { TaskbarItem item; long long lastSeen = 0; };
-    std::vector<HistEntry> rawHist;
-    WIN32_FIND_DATAW fd{};
-    HANDLE hFind = FindFirstFileW((histDir + L"\\*.entry").c_str(), &fd);
-    if (hFind != INVALID_HANDLE_VALUE) {
-        do {
-            if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) continue;
-            std::ifstream f(histDir + L"\\" + fd.cFileName, std::ios::binary);
-            if (!f.is_open()) continue;
-            std::string line;
-            if (std::getline(f, line)) {
-                if (!line.empty() && line.back() == '\r') line.pop_back();
-                std::vector<std::string> parts;
-                size_t start = 0;
-                for (size_t i = 0; i <= line.size(); ++i) {
-                    if (i == line.size() || line[i] == '\t') {
-                        parts.push_back(line.substr(start, i - start));
-                        start = i + 1;
-                    }
-                }
-                if (parts.size() >= 5) {
-                    std::wstring id = Base64DecodeUtf8(parts[1]);
-                    if (!id.empty()) {
-                        HistEntry he{};
-                        he.item.section = L"history";
-                        he.item.title = Base64DecodeUtf8(parts[0]);
-                        he.item.identity = id;
-                        he.item.processKey = Base64DecodeUtf8(parts[2]);
-                        he.item.iconBase64 = Utf8ToWide(parts[3]);
-                        he.item.windows = 0;
-                        resolveRuleState(he.item);
-                        he.lastSeen = _atoi64(parts[4].c_str());
-                        rawHist.push_back(std::move(he));
-                    }
-                }
-            }
-        } while (FindNextFileW(hFind, &fd));
-        FindClose(hFind);
-    }
     std::sort(rawHist.begin(), rawHist.end(), [](const HistEntry& a, const HistEntry& b) {
         if (a.lastSeen != b.lastSeen) return a.lastSeen > b.lastSeen;
         return a.item.title < b.item.title;
@@ -911,36 +1013,79 @@ void TaskbarBackend::ApplyRuleChange(const std::wstring& identity, const std::ws
         if (lowProc.find(L":\\") != std::wstring::npos) lowProc = L"path:" + lowProc;
     }
 
+    // Collect related alias keys sharing the same process path (e.g. Chrome / Edge multi-profile AppIDs)
+    // so disabling icon-only or stack cleanly clears sibling rules instead of leaving stale keys active.
+    std::vector<std::wstring> relatedKeys;
+    relatedKeys.push_back(lowId);
+    if (!lowProc.empty() && lowProc != lowId) relatedKeys.push_back(lowProc);
+    {
+        std::ifstream af(profileDir_ + L"\\aliases.dat", std::ios::binary);
+        if (af.is_open()) {
+            std::string raw((std::istreambuf_iterator<char>(af)), std::istreambuf_iterator<char>());
+            size_t wc = raw.size() / sizeof(wchar_t);
+            const auto* wp = reinterpret_cast<const wchar_t*>(raw.data());
+            std::vector<std::wstring> toks;
+            size_t st = 0;
+            for (size_t i = 0; i < wc; ++i) {
+                if (wp[i] == L'\0') {
+                    toks.emplace_back(wp + st, i - st);
+                    st = i + 1;
+                }
+            }
+            // First find canonical path: for lowId if lowProc wasn't a path:
+            std::wstring canonPath = (lowProc.rfind(L"path:", 0) == 0) ? lowProc : std::wstring{};
+            if (canonPath.empty()) {
+                for (size_t i = 0; i + 2 < toks.size(); i += 3) {
+                    if (ToLower(toks[i]) == lowId) {
+                        std::wstring p = ToLower(toks[i + 1]);
+                        if (p.rfind(L"path:", 0) == 0) {
+                            canonPath = p;
+                            relatedKeys.push_back(canonPath);
+                            break;
+                        }
+                    }
+                }
+            }
+            if (!canonPath.empty()) {
+                for (size_t i = 0; i + 2 < toks.size(); i += 3) {
+                    std::wstring k = ToLower(toks[i]);
+                    std::wstring p = ToLower(toks[i + 1]);
+                    if (p == canonPath && k.rfind(L"id:", 0) == 0) {
+                        if (std::find(relatedKeys.begin(), relatedKeys.end(), k) == relatedKeys.end()) {
+                            relatedKeys.push_back(k);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     if (field == L"icon") {
         if (value) {
-            showSet.erase(lowId);
-            if (!lowProc.empty()) showSet.erase(lowProc);
+            for (const auto& k : relatedKeys) showSet.erase(k);
             iconOnly.insert(lowId);
             if (!stackSet.count(lowId) && (lowProc.empty() || !stackSet.count(lowProc))) {
                 stackSet.insert(lowId);
-                separateSet.erase(lowId);
-                if (!lowProc.empty()) separateSet.erase(lowProc);
+                for (const auto& k : relatedKeys) separateSet.erase(k);
                 autoStackSet.insert(lowId);
             }
         } else {
-            iconOnly.erase(lowId);
-            if (!lowProc.empty()) iconOnly.erase(lowProc);
+            for (const auto& k : relatedKeys) iconOnly.erase(k);
             showSet.insert(lowId);
-            if (autoStackSet.count(lowId)) {
-                stackSet.erase(lowId);
-                autoStackSet.erase(lowId);
+            for (const auto& k : relatedKeys) {
+                if (autoStackSet.count(k)) {
+                    stackSet.erase(k);
+                    autoStackSet.erase(k);
+                }
             }
         }
     } else if (field == L"stack") {
-        autoStackSet.erase(lowId);
-        if (!lowProc.empty()) autoStackSet.erase(lowProc);
+        for (const auto& k : relatedKeys) autoStackSet.erase(k);
         if (value) {
             stackSet.insert(lowId);
-            separateSet.erase(lowId);
-            if (!lowProc.empty()) separateSet.erase(lowProc);
+            for (const auto& k : relatedKeys) separateSet.erase(k);
         } else {
-            stackSet.erase(lowId);
-            if (!lowProc.empty()) stackSet.erase(lowProc);
+            for (const auto& k : relatedKeys) stackSet.erase(k);
             separateSet.insert(lowId);
         }
     }
