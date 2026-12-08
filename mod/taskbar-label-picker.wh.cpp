@@ -349,16 +349,24 @@ bool GroupPolicyMatches(void* self, Grouping expected) {
 
 HRESULT WINAPI GroupCanExpand_Hook(void* self, bool* canExpand) {
     HRESULT result = GroupCanExpand_Original(self, canExpand);
-    if (SUCCEEDED(result) && *canExpand && GroupPolicyMatches(self, Grouping::Stack)) {
-        *canExpand = false;
+    if (SUCCEEDED(result)) {
+        if (*canExpand && GroupPolicyMatches(self, Grouping::Stack)) {
+            *canExpand = false;
+        } else if (!*canExpand && GroupPolicyMatches(self, Grouping::Separate)) {
+            *canExpand = true;
+        }
     }
     return result;
 }
 
 HRESULT WINAPI GroupCanCollapse_Hook(void* self, bool* canCollapse) {
     HRESULT result = GroupCanCollapse_Original(self, canCollapse);
-    if (SUCCEEDED(result) && *canCollapse && GroupPolicyMatches(self, Grouping::Separate)) {
-        *canCollapse = false;
+    if (SUCCEEDED(result)) {
+        if (*canCollapse && GroupPolicyMatches(self, Grouping::Separate)) {
+            *canCollapse = false;
+        } else if (!*canCollapse && GroupPolicyMatches(self, Grouping::Stack)) {
+            *canCollapse = true;
+        }
     }
     return result;
 }
@@ -545,7 +553,13 @@ TaskListGroupViewModel_OnTaskItemsCollectionChanged_Hook(void* pThis,
     // Excluded programs are matched by the group's windows, but a change of
     // the windows isn't followed by a native HasLabel notification.
     if (!g_unloading) {
-        IdentifyGroupModel(pThis);
+        auto identity = IdentifyGroupModel(pThis);
+        if (g_hasStackRules && identity.windows > 1) {
+            auto grouping = GroupingFor(*std::atomic_load(&g_rules), identity);
+            if (grouping != Grouping::System) {
+                ApplyGroupDecision(pThis, grouping);
+            }
+        }
         if (TaskListGroupViewModel_OnPropertyChanged)
             TaskListGroupViewModel_OnPropertyChanged(pThis, L"HasLabel");
     }
@@ -1166,18 +1180,19 @@ TaskbarGroups GetNativeGroups(const FrameworkElement& frameRepeater) {
     auto vectorAbi = static_cast<BYTE*>(winrt::get_abi(vector));
     if (*reinterpret_cast<void**>(vectorAbi) != CollectionVectorVtable) return {};
 
-    // Adaptive scan across Windows 11 22H2/23H2/24H2/25H2 with SEH protection.
-    // Note: early entries in the vector may be Start/Search/Widget items, not TaskListGroupViewModel,
-    // so scan the candidate range for any valid group model.
-    const auto collection = vectorAbi - 0x18;
-    constexpr size_t groupRecordSize = 0x28;
-    static constexpr size_t candidateOffsets[] = {0x98, 0x90, 0xA0, 0x88, 0x80, 0xA8, 0xB0, 0x78, 0x70};
-    for (size_t off : candidateOffsets) {
+    // `vectorAbi - 0x18` is the verified TaskbarCollapsibleItemsCollection* `this` pointer
+    // required by NotifyGroupVectorChanged. Do not shift `collection` via IInspectable.
+    BYTE* collection = vectorAbi - 0x18;
+
+    // Adaptive scan across Windows 11 22H2/23H2/24H2/25H2 for both std::vector offset and GroupRecord stride.
+    static std::atomic<size_t> s_cachedOffset{0};
+    static std::atomic<size_t> s_cachedStride{0};
+    auto tryExtract = [&](size_t off, size_t stride) -> TaskbarGroups {
         BYTE* candFirst = nullptr;
         BYTE* candLast = nullptr;
-        if (!TryReadGroupRangeSafe(collection, off, groupRecordSize, &candFirst, &candLast)) continue;
+        if (!TryReadGroupRangeSafe(collection, off, stride, &candFirst, &candLast)) return {};
         TaskbarGroups result{vector, collection, {}};
-        for (auto record = candFirst; record != candLast; record += groupRecordSize) {
+        for (auto record = candFirst; record != candLast; record += stride) {
             IUnknown* candidate = nullptr;
             if (!TryReadPointerSafe(record, &candidate)) continue;
             winrt::com_ptr<IUnknown> group;
@@ -1186,10 +1201,40 @@ TaskbarGroups GetNativeGroups(const FrameworkElement& frameRepeater) {
                 result.groups.push_back(std::move(group));
             }
         }
-        if (!result.groups.empty()) {
-            return result;
+        return result.groups.empty() ? TaskbarGroups{} : result;
+    };
+
+    size_t cachedOff = s_cachedOffset.load();
+    size_t cachedStride = s_cachedStride.load();
+    if (cachedOff != 0 && cachedStride != 0) {
+        auto hit = tryExtract(cachedOff, cachedStride);
+        if (hit.vector) return hit;
+    }
+
+    static constexpr size_t strides[] = {0x28, 0x20, 0x30, 0x18, 0x38, 0x10};
+    // Probe known 25H2 offset first, then scan 0x10..0x180.
+    for (size_t stride : strides) {
+        auto hit = tryExtract(0x98, stride);
+        if (hit.vector) {
+            s_cachedOffset.store(0x98);
+            s_cachedStride.store(stride);
+            Wh_Log(L"Adaptive native group vector matched: off=0x98 stride=0x%zX groups=%zu", stride, hit.groups.size());
+            return hit;
         }
     }
+    for (size_t stride : strides) {
+        for (size_t off = 0x10; off <= 0x180; off += 8) {
+            if (off == 0x98) continue;
+            auto hit = tryExtract(off, stride);
+            if (hit.vector) {
+                s_cachedOffset.store(off);
+                s_cachedStride.store(stride);
+                Wh_Log(L"Adaptive native group vector matched: off=0x%zX stride=0x%zX groups=%zu", off, stride, hit.groups.size());
+                return hit;
+            }
+        }
+    }
+    Wh_Log(L"Adaptive native group vector not found (vectorDelta=0x%zX)", static_cast<size_t>(vectorAbi - collection));
     return {};
 }
 

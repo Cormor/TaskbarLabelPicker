@@ -429,7 +429,7 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 RequestAsyncStatePush(true);
                 return 0;
             }
-            break;
+            return DefWindowProcW(hwnd, msg, wp, lp);
         case WM_STATE_READY: {
             auto* json = reinterpret_cast<std::wstring*>(lp);
             if (json) {
