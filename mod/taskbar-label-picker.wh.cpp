@@ -1254,7 +1254,14 @@ bool ReadRules(const std::wstring& path, std::vector<wchar_t>& buffer, Rules& ru
     winrt::file_handle file{CreateFileW(path.c_str(), GENERIC_READ,
                                        FILE_SHARE_READ | FILE_SHARE_DELETE,
                                        nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr)};
-    if (!file) return false;
+    if (!file) {
+        if (GetLastError() == ERROR_FILE_NOT_FOUND) {
+            buffer.clear();
+            rules.clear();
+            return true;
+        }
+        return false;
+    }
 
     // Both ReadFile and the acknowledgement write take a DWORD byte count.
     // Leave room for the trailing UTF-16 NUL included in the acknowledgement.
