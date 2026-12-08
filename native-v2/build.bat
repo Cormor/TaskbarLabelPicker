@@ -13,7 +13,7 @@ set "OUT=%ROOT%\build"
 if not exist "%OUT%" mkdir "%OUT%"
 
 echo === Step 1: Compile taskbar-hook.dll ===
-cl /nologo /std:c++20 /O1 /Os /GL /MD /EHsc /LD /utf-8 /DUNICODE /D_UNICODE /DNOMINMAX ^
+cl /nologo /std:c++20 /O1 /Os /GL /MT /EHsc /LD /utf-8 /DUNICODE /D_UNICODE /DNOMINMAX /D_DISABLE_CONSTEXPR_MUTEX_CONSTRUCTOR ^
    /I "%ROOT%\hook" ^
    "%ROOT%\hook\hook_entry.cpp" ^
    "%ROOT%\hook\minhook_x64.cpp" ^
@@ -32,7 +32,7 @@ rc /nologo /c 65001 /fo "%OUT%\resources.res" "%ROOT%\app\resources.rc"
 if errorlevel 1 exit /b 1
 
 echo === Step 3: Compile TaskbarLabelPicker.exe ===
-cl /nologo /std:c++20 /O1 /Os /GL /MD /EHsc /utf-8 /DUNICODE /D_UNICODE /DNOMINMAX ^
+cl /nologo /std:c++20 /O1 /Os /GL /MT /EHsc /utf-8 /DUNICODE /D_UNICODE /DNOMINMAX /D_DISABLE_CONSTEXPR_MUTEX_CONSTRUCTOR ^
    /I "%ROOT%\app" ^
    "%ROOT%\app\main.cpp" ^
    "%ROOT%\app\taskbar_backend.cpp" ^

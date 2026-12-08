@@ -273,8 +273,17 @@ DWORD WINAPI ProfileWatchThread(LPVOID) {
 
 LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     if (msg == g_wmTaskbarCreated && g_wmTaskbarCreated != 0) {
+        static ULONGLONG s_windowStart = 0;
+        static int s_reinjectCount = 0;
         AddTrayIcon(hwnd);
-        if (g_backend) g_backend->EnsureHookInjected(g_hInst);
+        ULONGLONG now = GetTickCount64();
+        if (now - s_windowStart > 60000) {
+            s_windowStart = now;
+            s_reinjectCount = 0;
+        }
+        if (++s_reinjectCount <= 2) {
+            if (g_backend) g_backend->EnsureHookInjected(g_hInst);
+        }
         return 0;
     }
     switch (msg) {
