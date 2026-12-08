@@ -23,6 +23,10 @@ cl /nologo /std:c++20 /O1 /Os /GL /MD /EHsc /LD /utf-8 /DUNICODE /D_UNICODE /DNO
    /link /LTCG /OPT:REF /OPT:ICF ole32.lib oleaut32.lib runtimeobject.lib advapi32.lib shell32.lib user32.lib dbghelp.lib winhttp.lib
 if errorlevel 1 exit /b 1
 
+echo === Step 1.5: Pack payload.cab (LZX21) ===
+python "%ROOT%\pack_cab.py"
+if errorlevel 1 exit /b 1
+
 echo === Step 2: Compile resources.rc ===
 rc /nologo /c 65001 /fo "%OUT%\resources.res" "%ROOT%\app\resources.rc"
 if errorlevel 1 exit /b 1
@@ -35,7 +39,7 @@ cl /nologo /std:c++20 /O1 /Os /GL /MD /EHsc /utf-8 /DUNICODE /D_UNICODE /DNOMINM
    "%OUT%\resources.res" ^
    /Fe:"%OUT%\TaskbarLabelPicker.exe" ^
    /Fo:"%OUT%\\" ^
-   /link /SUBSYSTEM:WINDOWS /LTCG /OPT:REF /OPT:ICF user32.lib gdi32.lib shell32.lib shlwapi.lib ole32.lib oleaut32.lib advapi32.lib
+   /link /SUBSYSTEM:WINDOWS /LTCG /OPT:REF /OPT:ICF user32.lib gdi32.lib shell32.lib shlwapi.lib setupapi.lib ole32.lib oleaut32.lib advapi32.lib crypt32.lib windowscodecs.lib
 if errorlevel 1 exit /b 1
 
 echo === Done ===

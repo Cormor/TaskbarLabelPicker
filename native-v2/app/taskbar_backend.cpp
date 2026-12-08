@@ -1,23 +1,33 @@
 #include "taskbar_backend.h"
 
+#include <setupapi.h>
 #include <shlobj.h>
 #include <shlwapi.h>
 #include <uiautomation.h>
+#include <wincodec.h>
+#include <wincrypt.h>
 
 #include <algorithm>
 #include <fstream>
 #include <map>
 #include <sstream>
+#include <unordered_map>
 
 #pragma comment(lib, "shell32.lib")
 #pragma comment(lib, "shlwapi.lib")
+#pragma comment(lib, "setupapi.lib")
 #pragma comment(lib, "ole32.lib")
 #pragma comment(lib, "oleaut32.lib")
+#pragma comment(lib, "crypt32.lib")
+#pragma comment(lib, "windowscodecs.lib")
 
 namespace {
 
 constexpr wchar_t kTrayProperty[] = L"Lixing.TaskbarLabelPicker.Active.1";
+constexpr wchar_t kSettingsMutex[] = L"Local\\Lixing.TaskbarLabelPicker.Settings";
 constexpr int kResHookDll = 101;
+
+std::unordered_map<std::wstring, std::wstring> g_iconCache;
 
 std::string WideToUtf8(const std::wstring& s) {
     if (s.empty()) return {};
@@ -38,6 +48,95 @@ std::wstring Utf8ToWide(const std::string& s) {
 std::wstring ToLower(std::wstring s) {
     std::transform(s.begin(), s.end(), s.begin(), [](wchar_t c) { return towlower(c); });
     return s;
+}
+
+std::wstring Base64Encode(const BYTE* data, DWORD len) {
+    if (!data || len == 0) return {};
+    DWORD outLen = 0;
+    if (!CryptBinaryToStringW(data, len, CRYPT_STRING_BASE64 | CRYPT_STRING_NOCRLF, nullptr, &outLen)) return {};
+    std::wstring out(outLen, L'\0');
+    if (!CryptBinaryToStringW(data, len, CRYPT_STRING_BASE64 | CRYPT_STRING_NOCRLF, out.data(), &outLen)) return {};
+    while (!out.empty() && out.back() == L'\0') out.pop_back();
+    return out;
+}
+
+std::wstring Base64DecodeUtf8(const std::string& b64) {
+    if (b64.empty()) return {};
+    DWORD binLen = 0;
+    if (!CryptStringToBinaryA(b64.c_str(), static_cast<DWORD>(b64.size()), CRYPT_STRING_BASE64, nullptr, &binLen, nullptr, nullptr)) return {};
+    std::string bin(binLen, '\0');
+    if (!CryptStringToBinaryA(b64.c_str(), static_cast<DWORD>(b64.size()), CRYPT_STRING_BASE64, reinterpret_cast<BYTE*>(bin.data()), &binLen, nullptr, nullptr)) return {};
+    bin.resize(binLen);
+    return Utf8ToWide(bin);
+}
+
+std::wstring HIconToBase64Png(HICON hIcon) {
+    if (!hIcon) return {};
+    IWICImagingFactory* factory = nullptr;
+    if (FAILED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&factory))) || !factory) return {};
+
+    std::wstring result;
+    IWICBitmap* bitmap = nullptr;
+    if (SUCCEEDED(factory->CreateBitmapFromHICON(hIcon, &bitmap)) && bitmap) {
+        IStream* stream = nullptr;
+        if (SUCCEEDED(CreateStreamOnHGlobal(nullptr, TRUE, &stream)) && stream) {
+            IWICBitmapEncoder* encoder = nullptr;
+            if (SUCCEEDED(factory->CreateEncoder(GUID_ContainerFormatPng, nullptr, &encoder)) && encoder) {
+                if (SUCCEEDED(encoder->Initialize(stream, WICBitmapEncoderNoCache))) {
+                    IWICBitmapFrameEncode* frame = nullptr;
+                    if (SUCCEEDED(encoder->CreateNewFrame(&frame, nullptr)) && frame) {
+                        if (SUCCEEDED(frame->Initialize(nullptr)) &&
+                            SUCCEEDED(frame->WriteSource(bitmap, nullptr)) &&
+                            SUCCEEDED(frame->Commit()) &&
+                            SUCCEEDED(encoder->Commit())) {
+                            HGLOBAL hMem = nullptr;
+                            if (SUCCEEDED(GetHGlobalFromStream(stream, &hMem)) && hMem) {
+                                SIZE_T sz = GlobalSize(hMem);
+                                void* ptr = GlobalLock(hMem);
+                                if (ptr && sz > 0) {
+                                    result = Base64Encode(static_cast<const BYTE*>(ptr), static_cast<DWORD>(sz));
+                                    GlobalUnlock(hMem);
+                                }
+                            }
+                        }
+                        frame->Release();
+                    }
+                }
+                encoder->Release();
+            }
+            stream->Release();
+        }
+        bitmap->Release();
+    }
+    factory->Release();
+    return result;
+}
+
+std::wstring ExtractAppIconBase64(HWND hwnd, const std::wstring& exePath, const std::wstring& cacheKey) {
+    auto it = g_iconCache.find(cacheKey);
+    if (it != g_iconCache.end()) return it->second;
+
+    HICON hIcon = nullptr;
+    bool owned = false;
+    if (hwnd) {
+        DWORD_PTR res = 0;
+        if (SendMessageTimeoutW(hwnd, WM_GETICON, ICON_BIG, 0, SMTO_ABORTIFHUNG, 120, &res) && res) {
+            hIcon = reinterpret_cast<HICON>(res);
+        }
+        if (!hIcon) hIcon = reinterpret_cast<HICON>(GetClassLongPtrW(hwnd, GCLP_HICON));
+        if (!hIcon) hIcon = reinterpret_cast<HICON>(GetClassLongPtrW(hwnd, GCLP_HICONSM));
+    }
+    if (!hIcon && !exePath.empty()) {
+        SHFILEINFOW sfi{};
+        if (SHGetFileInfoW(exePath.c_str(), 0, &sfi, sizeof(sfi), SHGFI_ICON | SHGFI_LARGEICON) && sfi.hIcon) {
+            hIcon = sfi.hIcon;
+            owned = true;
+        }
+    }
+    std::wstring b64 = HIconToBase64Png(hIcon);
+    if (owned && hIcon) DestroyIcon(hIcon);
+    if (!b64.empty()) g_iconCache[cacheKey] = b64;
+    return b64;
 }
 
 std::wstring JsonEscape(const std::wstring& s) {
@@ -65,7 +164,6 @@ std::wstring JsonEscape(const std::wstring& s) {
     return out;
 }
 
-// Lightweight JSON string extractor for flat command payloads
 std::wstring ExtractJsonString(const std::wstring& json, const std::wstring& key) {
     std::wstring needle = L"\"" + key + L"\"";
     auto pos = json.find(needle);
@@ -119,13 +217,9 @@ std::vector<std::wstring> ExtractJsonStringArray(const std::wstring& json, const
         std::wstring s;
         size_t j = q1 + 1;
         for (; j < end; ++j) {
-            if (json[j] == L'\\' && j + 1 < end) {
-                s.push_back(json[++j]);
-            } else if (json[j] == L'"') {
-                break;
-            } else {
-                s.push_back(json[j]);
-            }
+            if (json[j] == L'\\' && j + 1 < end) s.push_back(json[++j]);
+            else if (json[j] == L'"') break;
+            else s.push_back(json[j]);
         }
         if (!s.empty()) out.push_back(s);
         i = j + 1;
@@ -142,11 +236,20 @@ std::wstring GetProcessPathFromHwnd(HWND hwnd) {
     wchar_t buf[MAX_PATH]{};
     DWORD len = MAX_PATH;
     std::wstring res;
-    if (QueryFullProcessImageNameW(h, 0, buf, &len)) {
-        res.assign(buf, len);
-    }
+    if (QueryFullProcessImageNameW(h, 0, buf, &len)) res.assign(buf, len);
     CloseHandle(h);
     return res;
+}
+
+UINT CALLBACK TlpCabCallback(PVOID ctx, UINT notif, UINT_PTR p1, UINT_PTR) {
+    if (notif == SPFILENOTIFY_FILEINCABINET) {
+        auto* info = reinterpret_cast<FILE_IN_CABINET_INFO_W*>(p1);
+        auto* dir = static_cast<const std::wstring*>(ctx);
+        std::wstring dst = *dir + L"\\" + info->NameInCabinet;
+        wcscpy_s(info->FullTargetName, MAX_PATH, dst.c_str());
+        return FILEOP_DOIT;
+    }
+    return NO_ERROR;
 }
 
 }  // namespace
@@ -175,33 +278,51 @@ bool TaskbarBackend::IsHookActive() const {
 }
 
 bool TaskbarBackend::EnsureHookInjected(HMODULE selfModule) {
+    HRSRC res = FindResourceW(selfModule, MAKEINTRESOURCEW(kResHookDll), RT_RCDATA);
+    if (res) {
+        HGLOBAL loaded = LoadResource(selfModule, res);
+        const void* data = loaded ? LockResource(loaded) : nullptr;
+        DWORD size = SizeofResource(selfModule, res);
+        if (data && size > 0) {
+            std::wstring markerPath = runtimeDir_ + L"\\.payload_size";
+            std::wstring uiFile = runtimeDir_ + L"\\ui.html";
+            bool needExtract = true;
+            if (GetFileAttributesW(uiFile.c_str()) != INVALID_FILE_ATTRIBUTES) {
+                HANDLE mf = CreateFileW(markerPath.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
+                if (mf != INVALID_HANDLE_VALUE) {
+                    DWORD prevSize = 0, rd = 0;
+                    if (ReadFile(mf, &prevSize, sizeof(prevSize), &rd, nullptr) && rd == sizeof(prevSize) && prevSize == size) {
+                        needExtract = false;
+                    }
+                    CloseHandle(mf);
+                }
+            }
+            if (needExtract) {
+                std::wstring cabPath = runtimeDir_ + L"\\payload.cab";
+                HANDLE f = CreateFileW(cabPath.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_TEMPORARY, nullptr);
+                if (f != INVALID_HANDLE_VALUE) {
+                    DWORD written = 0;
+                    WriteFile(f, data, size, &written, nullptr);
+                    CloseHandle(f);
+                    if (SetupIterateCabinetW(cabPath.c_str(), 0, TlpCabCallback, &runtimeDir_)) {
+                        HANDLE mf = CreateFileW(markerPath.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_HIDDEN, nullptr);
+                        if (mf != INVALID_HANDLE_VALUE) {
+                            DWORD w = 0;
+                            WriteFile(mf, &size, sizeof(size), &w, nullptr);
+                            CloseHandle(mf);
+                        }
+                    }
+                    DeleteFileW(cabPath.c_str());
+                }
+            }
+        }
+    }
+
     if (IsHookActive()) return true;
     HWND tray = FindWindowW(L"Shell_TrayWnd", nullptr);
     if (!tray) return false;
-
-    HRSRC res = FindResourceW(selfModule, MAKEINTRESOURCEW(kResHookDll), RT_RCDATA);
-    if (!res) return false;
-    HGLOBAL loaded = LoadResource(selfModule, res);
-    if (!loaded) return false;
-    const void* data = LockResource(loaded);
-    DWORD size = SizeofResource(selfModule, res);
-    if (!data || size == 0) return false;
-
     std::wstring dllPath = runtimeDir_ + L"\\taskbar-hook.dll";
-    // Write DLL if missing or different size
-    WIN32_FILE_ATTRIBUTE_DATA fad{};
-    bool needWrite = true;
-    if (GetFileAttributesExW(dllPath.c_str(), GetFileExInfoStandard, &fad) && fad.nFileSizeLow == size) {
-        needWrite = false;
-    }
-    if (needWrite) {
-        HANDLE f = CreateFileW(dllPath.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
-        if (f != INVALID_HANDLE_VALUE) {
-            DWORD written = 0;
-            WriteFile(f, data, size, &written, nullptr);
-            CloseHandle(f);
-        }
-    }
+    if (GetFileAttributesW(dllPath.c_str()) == INVALID_FILE_ATTRIBUTES) return false;
 
     DWORD explorerPid = 0;
     GetWindowThreadProcessId(tray, &explorerPid);
@@ -247,39 +368,69 @@ void TaskbarBackend::UnloadHook() {
     }
 }
 
+// UTF-16LE '\0'-delimited rules.dat format matching TaskbarBridge.cs & taskbar-label-picker.wh.cpp
 void TaskbarBackend::LoadRules(std::unordered_set<std::wstring>& iconOnly,
                                std::unordered_set<std::wstring>& stackSet,
                                std::unordered_set<std::wstring>& separateSet,
                                std::unordered_set<std::wstring>& autoStackSet) const {
+    HANDLE hMtx = CreateMutexW(nullptr, FALSE, kSettingsMutex);
+    if (hMtx) WaitForSingleObject(hMtx, 2000);
+
     std::ifstream f(profileDir_ + L"\\rules.dat", std::ios::binary);
-    if (!f.is_open()) return;
-    std::string line;
-    while (std::getline(f, line)) {
-        if (!line.empty() && line.back() == '\r') line.pop_back();
-        if (line.empty()) continue;
-        std::wstring w = Utf8ToWide(line);
-        if (w.rfind(L"stack:", 0) == 0) stackSet.insert(ToLower(w.substr(6)));
-        else if (w.rfind(L"separate:", 0) == 0) separateSet.insert(ToLower(w.substr(9)));
-        else if (w.rfind(L"auto-stack:", 0) == 0) autoStackSet.insert(ToLower(w.substr(11)));
-        else if (w.rfind(L"show:", 0) == 0) { /* explicit show */ }
-        else iconOnly.insert(ToLower(w));
+    if (f.is_open()) {
+        std::string raw((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+        f.close();
+        size_t wcount = raw.size() / sizeof(wchar_t);
+        const auto* wp = reinterpret_cast<const wchar_t*>(raw.data());
+        size_t start = 0;
+        for (size_t i = 0; i <= wcount; ++i) {
+            if (i == wcount || wp[i] == L'\0') {
+                if (i > start) {
+                    std::wstring entry(wp + start, i - start);
+                    if (entry.rfind(L"stack:", 0) == 0) stackSet.insert(ToLower(entry.substr(6)));
+                    else if (entry.rfind(L"separate:", 0) == 0) separateSet.insert(ToLower(entry.substr(9)));
+                    else if (entry.rfind(L"auto-stack:", 0) == 0) autoStackSet.insert(entry.substr(11));
+                    else if (entry.rfind(L"show:", 0) == 0) { /* explicit show */ }
+                    else iconOnly.insert(ToLower(entry));
+                }
+                start = i + 1;
+            }
+        }
     }
+
+    if (hMtx) { ReleaseMutex(hMtx); CloseHandle(hMtx); }
 }
 
 void TaskbarBackend::SaveRules(const std::unordered_set<std::wstring>& iconOnly,
                                const std::unordered_set<std::wstring>& stackSet,
                                const std::unordered_set<std::wstring>& separateSet,
                                const std::unordered_set<std::wstring>& autoStackSet) const {
+    HANDLE hMtx = CreateMutexW(nullptr, FALSE, kSettingsMutex);
+    if (hMtx) WaitForSingleObject(hMtx, 2000);
+
     std::wstring path = profileDir_ + L"\\rules.dat";
     std::wstring tmp = path + L".tmp";
-    std::ofstream f(tmp, std::ios::binary | std::ios::trunc);
-    if (!f.is_open()) return;
-    for (const auto& s : iconOnly) f << WideToUtf8(s) << "\n";
-    for (const auto& s : stackSet) f << "stack:" << WideToUtf8(s) << "\n";
-    for (const auto& s : separateSet) f << "separate:" << WideToUtf8(s) << "\n";
-    for (const auto& s : autoStackSet) f << "auto-stack:" << WideToUtf8(s) << "\n";
-    f.close();
-    MoveFileExW(tmp.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING);
+    std::vector<wchar_t> buf;
+    auto push = [&](const std::wstring& s) {
+        buf.insert(buf.end(), s.begin(), s.end());
+        buf.push_back(L'\0');
+    };
+    for (const auto& s : iconOnly) push(s);
+    for (const auto& s : stackSet) push(L"stack:" + s);
+    for (const auto& s : separateSet) push(L"separate:" + s);
+    for (const auto& s : autoStackSet) push(L"auto-stack:" + s);
+
+    HANDLE hf = CreateFileW(tmp.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (hf != INVALID_HANDLE_VALUE) {
+        DWORD written = 0;
+        if (!buf.empty()) {
+            WriteFile(hf, buf.data(), static_cast<DWORD>(buf.size() * sizeof(wchar_t)), &written, nullptr);
+        }
+        CloseHandle(hf);
+        MoveFileExW(tmp.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING);
+    }
+
+    if (hMtx) { ReleaseMutex(hMtx); CloseHandle(hMtx); }
 }
 
 std::wstring TaskbarBackend::ReadSmallFile(const std::wstring& path, const std::wstring& fallback) const {
@@ -308,9 +459,15 @@ bool TaskbarBackend::IsStartupEnabled() const {
     }
     wchar_t val[1024]{};
     DWORD cb = sizeof(val);
-    bool exists = (RegQueryValueExW(hKey, L"TaskbarLabelPicker", nullptr, nullptr, reinterpret_cast<BYTE*>(val), &cb) == ERROR_SUCCESS);
+    bool match = false;
+    if (RegQueryValueExW(hKey, L"TaskbarLabelPicker", nullptr, nullptr, reinterpret_cast<BYTE*>(val), &cb) == ERROR_SUCCESS) {
+        wchar_t exePath[MAX_PATH]{};
+        GetModuleFileNameW(nullptr, exePath, MAX_PATH);
+        std::wstring expected = ToLower(L"\"" + std::wstring(exePath) + L"\" --tray");
+        match = (ToLower(val) == expected);
+    }
     RegCloseKey(hKey);
-    return exists;
+    return match;
 }
 
 bool TaskbarBackend::SetStartupEnabled(bool enable) {
@@ -373,14 +530,15 @@ std::vector<TaskbarItem> TaskbarBackend::EnumLiveItems() const {
                             std::wstring aid(autoId);
                             std::wstring identity;
                             std::wstring procKey;
+                            HWND hwnd = nullptr;
                             if (aid.rfind(L"Appid: ", 0) == 0) {
-                                identity = aid.substr(7);
-                                procKey = identity;
+                                identity = L"id:" + aid.substr(7);
+                                procKey = aid.substr(7);
                             } else if (aid.rfind(L"Window: 0x", 0) == 0) {
                                 uintptr_t hv = wcstoull(aid.c_str() + 10, nullptr, 16);
-                                HWND hwnd = reinterpret_cast<HWND>(hv);
+                                hwnd = reinterpret_cast<HWND>(hv);
                                 procKey = GetProcessPathFromHwnd(hwnd);
-                                identity = procKey.empty() ? aid : procKey;
+                                identity = procKey.empty() ? aid : (L"path:" + procKey);
                             }
                             if (!identity.empty()) {
                                 std::wstring lowId = ToLower(identity);
@@ -396,8 +554,9 @@ std::vector<TaskbarItem> TaskbarBackend::EnumLiveItems() const {
                                     TaskbarItem item{};
                                     item.section = L"live";
                                     item.identity = identity;
-                                    item.title = (name && SysStringLen(name) > 0) ? std::wstring(name) : identity;
+                                    item.title = (name && SysStringLen(name) > 0) ? std::wstring(name) : procKey;
                                     item.processKey = procKey;
+                                    item.iconBase64 = ExtractAppIconBase64(hwnd, procKey, lowId);
                                     item.windows = 1;
                                     out.push_back(std::move(item));
                                 }
@@ -440,7 +599,57 @@ std::wstring TaskbarBackend::BuildStateJson() {
         else if (separateSet.count(low) > 0) it.stack = L"separate";
     }
 
-    // Add saved rules that are not currently live
+    // Load history/*.entry (5-field TSV: Base64(Title)\tBase64(Identity)\tBase64(ProcessKey)\tIconBase64\tLastSeenUnixMs)
+    struct HistEntry { TaskbarItem item; long long lastSeen = 0; };
+    std::vector<HistEntry> histList;
+    WIN32_FIND_DATAW fd{};
+    std::wstring histDir = profileDir_ + L"\\history";
+    HANDLE hFind = FindFirstFileW((histDir + L"\\*.entry").c_str(), &fd);
+    if (hFind != INVALID_HANDLE_VALUE) {
+        do {
+            if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) continue;
+            std::ifstream f(histDir + L"\\" + fd.cFileName, std::ios::binary);
+            if (!f.is_open()) continue;
+            std::string line;
+            if (std::getline(f, line)) {
+                if (!line.empty() && line.back() == '\r') line.pop_back();
+                std::vector<std::string> parts;
+                size_t start = 0;
+                for (size_t i = 0; i <= line.size(); ++i) {
+                    if (i == line.size() || line[i] == '\t') {
+                        parts.push_back(line.substr(start, i - start));
+                        start = i + 1;
+                    }
+                }
+                if (parts.size() >= 5) {
+                    std::wstring id = Base64DecodeUtf8(parts[1]);
+                    std::wstring low = ToLower(id);
+                    if (!id.empty() && !seen.count(low)) {
+                        seen.insert(low);
+                        HistEntry he{};
+                        he.item.section = L"history";
+                        he.item.title = Base64DecodeUtf8(parts[0]);
+                        he.item.identity = id;
+                        he.item.processKey = Base64DecodeUtf8(parts[2]);
+                        he.item.iconBase64 = Utf8ToWide(parts[3]);
+                        he.item.windows = 0;
+                        he.item.iconOnly = iconOnly.count(low) > 0;
+                        if (stackSet.count(low) > 0) he.item.stack = L"stack";
+                        else if (separateSet.count(low) > 0) he.item.stack = L"separate";
+                        he.lastSeen = _atoi64(parts[4].c_str());
+                        histList.push_back(std::move(he));
+                    }
+                }
+            }
+        } while (FindNextFileW(hFind, &fd));
+        FindClose(hFind);
+    }
+    std::sort(histList.begin(), histList.end(), [](const HistEntry& a, const HistEntry& b) {
+        return a.lastSeen > b.lastSeen;
+    });
+    for (auto& he : histList) items.push_back(std::move(he.item));
+
+    // Add remaining saved rules not in live or history
     std::unordered_set<std::wstring> allSaved;
     allSaved.insert(iconOnly.begin(), iconOnly.end());
     allSaved.insert(stackSet.begin(), stackSet.end());
@@ -450,7 +659,10 @@ std::wstring TaskbarBackend::BuildStateJson() {
         TaskbarItem it{};
         it.section = L"saved";
         it.identity = low;
-        it.title = PathFindFileNameW(low.c_str());
+        std::wstring display = low;
+        if (display.rfind(L"path:", 0) == 0) display = PathFindFileNameW(display.c_str() + 5);
+        else if (display.rfind(L"id:", 0) == 0) display = display.substr(3);
+        it.title = display;
         it.processKey = low;
         it.windows = 0;
         it.iconOnly = iconOnly.count(low) > 0;
@@ -460,7 +672,8 @@ std::wstring TaskbarBackend::BuildStateJson() {
     }
 
     std::wstring theme = ReadSmallFile(profileDir_ + L"\\theme.dat", L"system");
-    std::wstring autoNew = ReadSmallFile(profileDir_ + L"\\auto-new.dat", L"keep");
+    std::wstring rawAutoNew = ReadSmallFile(profileDir_ + L"\\auto-new.dat", L"0");
+    std::wstring autoNew = (rawAutoNew == L"1" || rawAutoNew == L"icon_stack") ? L"icon_stack" : L"keep";
 
     std::wstringstream ss;
     ss << L"{\"type\":\"state\",\"applied\":" << (IsHookActive() ? L"true" : L"false")
@@ -546,7 +759,8 @@ void TaskbarBackend::HandleWebMessage(const std::wstring& json, HWND mainWindow)
     } else if (cmd == L"setTheme") {
         WriteSmallFile(profileDir_ + L"\\theme.dat", ExtractJsonString(json, L"value"));
     } else if (cmd == L"setAutoNew") {
-        WriteSmallFile(profileDir_ + L"\\auto-new.dat", ExtractJsonString(json, L"value"));
+        std::wstring v = ExtractJsonString(json, L"value");
+        WriteSmallFile(profileDir_ + L"\\auto-new.dat", (v == L"icon_stack" || v == L"1") ? L"1" : L"0");
     } else if (cmd == L"setStartup") {
         SetStartupEnabled(ExtractJsonBool(json, L"value"));
     } else if (cmd == L"openReleases") {

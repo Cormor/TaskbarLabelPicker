@@ -20,7 +20,7 @@ struct category<winrt::Microsoft::UI::Xaml::Controls::ItemsRepeater> {
 };
 template <>
 inline constexpr guid guid_v<winrt::Microsoft::UI::Xaml::Controls::IItemsRepeater>{
-    0xB9898756, 0xA5E8, 0x5909, {0xA3, 0xA6, 0x39, 0x94, 0xB1, 0x1F, 0x21, 0x7F}};
+    0x0BD894F2, 0xEDFC, 0x5DDF, {0xA1, 0x66, 0x2D, 0xB1, 0x4B, 0xBF, 0xDF, 0x35}};
 template <>
 struct default_interface<winrt::Microsoft::UI::Xaml::Controls::ItemsRepeater> {
     using type = winrt::Microsoft::UI::Xaml::Controls::IItemsRepeater;

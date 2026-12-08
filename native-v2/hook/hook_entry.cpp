@@ -11,10 +11,12 @@ HANDLE g_lifecycleThread = nullptr;
 DWORD WINAPI LifecycleThread(LPVOID) {
     MiniHook::Initialize();
     if (!Wh_ModInit()) {
+        Wh_Log(L"Wh_ModInit failed");
         MiniHook::Uninitialize();
         FreeLibraryAndExitThread(g_selfModule, 1);
         return 1;
     }
+    Wh_ApplyHookOperations();
     Wh_ModAfterInit();
 
     wchar_t eventName[128]{};

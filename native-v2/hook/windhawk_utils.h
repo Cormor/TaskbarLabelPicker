@@ -9,7 +9,21 @@
 #include "minhook_x64.h"
 #include "symbol_resolver.h"
 
-inline void Wh_Log(const wchar_t* /*fmt*/, ...) {}
+inline void Wh_Log(const wchar_t* fmt, ...) {
+    wchar_t dir[MAX_PATH]{};
+    if (GetEnvironmentVariableW(L"LOCALAPPDATA", dir, MAX_PATH)) {
+        std::wstring logPath = std::wstring(dir) + L"\\Lixing\\TaskbarLabelPicker\\runtime\\hook.log";
+        FILE* f = _wfopen(logPath.c_str(), L"a, ccs=UTF-8");
+        if (f) {
+            va_list ap;
+            va_start(ap, fmt);
+            vfwprintf(f, fmt, ap);
+            va_end(ap);
+            fputwc(L'\n', f);
+            fclose(f);
+        }
+    }
+}
 
 inline BOOL Wh_ApplyHookOperations() {
     return MiniHook::EnableAllHooks() ? TRUE : FALSE;
@@ -69,6 +83,7 @@ inline bool HookSymbols(HMODULE module, const SYMBOL_HOOK* hooks, size_t count) 
         }
         if (hooks[i].hookFunction) {
             if (!MiniHook::CreateHook(addr, hooks[i].hookFunction, hooks[i].pOriginalFunction)) {
+                Wh_Log(L"CreateHook failed for %s", hooks[i].symbols.empty() ? L"?" : hooks[i].symbols[0].c_str());
                 if (hooks[i].optional) continue;
                 return false;
             }

@@ -190,9 +190,23 @@ bool DownloadPdb(const PdbIdentity& id, const std::wstring& destPath) {
     return ok;
 }
 
+std::wstring NormalizeSym(std::wstring s) {
+    auto eraseAll = [&](const wchar_t* sub) {
+        size_t slen = wcslen(sub);
+        size_t pos = 0;
+        while ((pos = s.find(sub, pos)) != std::wstring::npos) {
+            s.erase(pos, slen);
+        }
+    };
+    eraseAll(L" __ptr64");
+    eraseAll(L"__ptr64");
+    while (!s.empty() && s.back() == L' ') s.pop_back();
+    return s;
+}
+
 struct EnumCtx {
     DWORD64 baseAddr;
-    const std::unordered_set<std::wstring>* wanted;
+    const std::unordered_map<std::wstring, std::wstring>* normToOrig;
     std::unordered_map<std::wstring, DWORD64>* found;
 };
 
@@ -200,14 +214,24 @@ BOOL CALLBACK EnumSymCallback(PSYMBOL_INFOW pSymInfo, ULONG /*SymbolSize*/, PVOI
     auto* ctx = static_cast<EnumCtx*>(UserContext);
     if (!pSymInfo || !pSymInfo->NameLen) return TRUE;
 
-    std::wstring name(pSymInfo->Name, pSymInfo->NameLen);
-    if (ctx->wanted->count(name)) {
-        (*ctx->found)[name] = pSymInfo->Address - ctx->baseAddr;
-        if (ctx->found->size() == ctx->wanted->size()) {
-            return FALSE;  // All found!
+    std::wstring rawName(pSymInfo->Name, pSymInfo->NameLen);
+    auto check = [&](const std::wstring& candidate) -> bool {
+        auto it = ctx->normToOrig->find(NormalizeSym(candidate));
+        if (it != ctx->normToOrig->end()) {
+            (*ctx->found)[it->second] = pSymInfo->Address - ctx->baseAddr;
+            return true;
+        }
+        return false;
+    };
+
+    if (!check(rawName)) {
+        wchar_t undec[2048]{};
+        DWORD ulen = UnDecorateSymbolNameW(rawName.c_str(), undec, ARRAYSIZE(undec), UNDNAME_COMPLETE);
+        if (ulen > 0) {
+            check(std::wstring(undec, ulen));
         }
     }
-    return TRUE;
+    return (ctx->found->size() < ctx->normToOrig->size()) ? TRUE : FALSE;
 }
 
 bool ParsePdbWithDbgHelp(const std::wstring& pdbDir,
@@ -217,9 +241,8 @@ bool ParsePdbWithDbgHelp(const std::wstring& pdbDir,
     wchar_t modPath[MAX_PATH]{};
     if (!GetModuleFileNameW(module, modPath, MAX_PATH)) return false;
 
-    // Use a pseudo-handle unique to this call so we don't collide with other dbghelp users.
     HANDLE hProc = reinterpret_cast<HANDLE>(static_cast<uintptr_t>(GetCurrentThreadId()) | 0x40000000ULL);
-    SymSetOptions(SYMOPT_UNDNAME | SYMOPT_EXACT_SYMBOLS | SYMOPT_DEFERRED_LOADS);
+    SymSetOptions(SYMOPT_EXACT_SYMBOLS);
     if (!SymInitializeW(hProc, pdbDir.c_str(), FALSE)) {
         return false;
     }
@@ -227,8 +250,9 @@ bool ParsePdbWithDbgHelp(const std::wstring& pdbDir,
     const DWORD64 fakeBase = 0x10000000ULL;
     DWORD64 loaded = SymLoadModuleExW(hProc, nullptr, modPath, nullptr, fakeBase, 0, nullptr, 0);
     if (loaded != 0) {
-        std::unordered_set<std::wstring> wanted(symbolNames.begin(), symbolNames.end());
-        EnumCtx ctx{loaded, &wanted, &outRvas};
+        std::unordered_map<std::wstring, std::wstring> normToOrig;
+        for (const auto& s : symbolNames) normToOrig[NormalizeSym(s)] = s;
+        EnumCtx ctx{loaded, &normToOrig, &outRvas};
         SymEnumSymbolsW(hProc, loaded, L"*", EnumSymCallback, &ctx);
         SymUnloadModule64(hProc, loaded);
     }

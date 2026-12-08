@@ -1,8 +1,7 @@
 #include <windows.h>
 
 1 ICON "..\\..\\resources\\windows-x64\\taskbar-label-picker.ico"
-101 RCDATA "..\\build\\taskbar-hook.dll"
-102 RCDATA "ui.html"
+101 RCDATA "..\\build\\payload.cab"
 
 1 VERSIONINFO
 FILEVERSION 0,2,0,0

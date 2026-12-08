@@ -132,8 +132,9 @@ public:
 
             ResizeWebView();
             g_wvController->put_IsVisible(TRUE);
-            std::wstring html = LoadEmbeddedHtml(g_hInst);
-            g_wv->NavigateToString(html.c_str());
+            std::wstring uiUrl = L"file:///" + g_backend->GetRuntimeDir() + L"/ui.html";
+            for (auto& ch : uiUrl) { if (ch == L'\\') ch = L'/'; }
+            g_wv->Navigate(uiUrl.c_str());
         }
         return S_OK;
     }
@@ -254,8 +255,21 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     switch (msg) {
         case WM_GETMINMAXINFO: {
             auto* mmi = reinterpret_cast<MINMAXINFO*>(lp);
-            mmi->ptMinTrackSize.x = 560;
-            mmi->ptMinTrackSize.y = 500;
+            UINT dpi = GetDpiForWindow(hwnd);
+            if (!dpi) dpi = 96;
+            mmi->ptMinTrackSize.x = MulDiv(560, static_cast<int>(dpi), 96);
+            mmi->ptMinTrackSize.y = MulDiv(500, static_cast<int>(dpi), 96);
+            return 0;
+        }
+        case WM_DPICHANGED: {
+            const auto* suggested = reinterpret_cast<const RECT*>(lp);
+            if (suggested) {
+                SetWindowPos(hwnd, nullptr, suggested->left, suggested->top,
+                             suggested->right - suggested->left,
+                             suggested->bottom - suggested->top,
+                             SWP_NOZORDER | SWP_NOACTIVATE);
+                ResizeWebView();
+            }
             return 0;
         }
         case WM_SIZE:
@@ -334,9 +348,22 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR cmdLine, int) {
     wc.lpszClassName = kWndClass;
     RegisterClassExW(&wc);
 
+    RECT wa{};
+    SystemParametersInfoW(SPI_GETWORKAREA, 0, &wa, 0);
+    UINT sysDpi = GetDpiForSystem();
+    if (!sysDpi) sysDpi = 96;
+    int initW = MulDiv(820, static_cast<int>(sysDpi), 96);
+    int initH = MulDiv(700, static_cast<int>(sysDpi), 96);
+    int waW = wa.right - wa.left;
+    int waH = wa.bottom - wa.top;
+    if (initW > waW) initW = waW;
+    if (initH > waH) initH = waH;
+    int initX = wa.left + (waW - initW) / 2;
+    int initY = wa.top + (waH - initH) / 2;
+
     g_hwnd = CreateWindowExW(0, kWndClass, L"任务栏标签",
                              WS_OVERLAPPEDWINDOW,
-                             CW_USEDEFAULT, CW_USEDEFAULT, 760, 620,
+                             initX, initY, initW, initH,
                              nullptr, nullptr, hInst, nullptr);
 
     AddTrayIcon(g_hwnd);
