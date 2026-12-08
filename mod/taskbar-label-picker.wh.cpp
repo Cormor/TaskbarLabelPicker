@@ -1157,16 +1157,24 @@ bool TryReadGroupRangeSafe(const BYTE* collection, size_t off, size_t groupRecor
     }
 }
 
+bool IsExecutableCodeAddress(const void* fnAddr) {
+    if (!fnAddr) return false;
+    MEMORY_BASIC_INFORMATION mbi{};
+    if (!VirtualQuery(fnAddr, &mbi, sizeof(mbi)) || mbi.State != MEM_COMMIT) return false;
+    DWORD p = mbi.Protect & 0xFF;
+    return p == PAGE_EXECUTE || p == PAGE_EXECUTE_READ || p == PAGE_EXECUTE_READWRITE || p == PAGE_EXECUTE_WRITECOPY;
+}
+
 bool TryReadPointerSafe(const BYTE* addr, IUnknown** outPtr) {
     __try {
         auto p = *reinterpret_cast<IUnknown* const*>(addr);
         if (!p) return false;
-        uintptr_t vt = reinterpret_cast<uintptr_t>(*reinterpret_cast<void* const*>(p));
-        // Only accept COM objects whose vtable resides inside Taskbar.View.dll / ExplorerExtensions.dll!
-        // Prevents ever calling QueryInterface on non-COM data during adaptive offset scanning.
-        if (g_taskbarModuleBase != 0 && (vt < g_taskbarModuleBase || vt >= g_taskbarModuleEnd)) {
-            return false;
-        }
+        auto vtable = *reinterpret_cast<void* const* const*>(p);
+        if (!vtable) return false;
+        // Verify vtable[0] (QueryInterface) actually points into committed executable code!
+        // Works across DLLs (Taskbar.View.dll / ExplorerExtensions.dll / WinUI) while rejecting heap data.
+        void* qiFn = vtable[0];
+        if (!IsExecutableCodeAddress(qiFn)) return false;
         *outPtr = p;
         return true;
     } __except (EXCEPTION_EXECUTE_HANDLER) {

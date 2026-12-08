@@ -34,12 +34,10 @@ LONG CALLBACK FatalCrashLogger(PEXCEPTION_POINTERS info) {
 }
 
 DWORD WINAPI LifecycleThread(LPVOID) {
-    g_vehHandle = AddVectoredExceptionHandler(0, FatalCrashLogger);
     MiniHook::Initialize();
     if (!Wh_ModInit()) {
         Wh_Log(L"Wh_ModInit failed");
         MiniHook::Uninitialize();
-        if (g_vehHandle) { RemoveVectoredExceptionHandler(g_vehHandle); g_vehHandle = nullptr; }
         FreeLibraryAndExitThread(g_selfModule, 1);
         return 1;
     }
@@ -60,7 +58,6 @@ DWORD WINAPI LifecycleThread(LPVOID) {
     MiniHook::DisableAllHooks();
     Wh_ModUninit();
     MiniHook::Uninitialize();
-    if (g_vehHandle) { RemoveVectoredExceptionHandler(g_vehHandle); g_vehHandle = nullptr; }
 
     FreeLibraryAndExitThread(g_selfModule, 0);
     return 0;
