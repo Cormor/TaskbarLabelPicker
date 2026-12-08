@@ -38,11 +38,27 @@ ICoreWebView2* g_wv = nullptr;
 bool g_wvCreating = false;
 std::atomic<bool> g_exiting{false};
 std::atomic<bool> g_reinjectInFlight{false};
+std::atomic<bool> g_crashCircuitTripped{false};
 HANDLE g_stopEvent = nullptr;
 HWINEVENTHOOK g_winEventShowHide = nullptr;
 HWINEVENTHOOK g_winEventName = nullptr;
 
 void AddTrayIcon(HWND hwnd);
+
+bool RecordExplorerExitAndCheckCircuit() {
+    static ULONGLONG s_windowStart = 0;
+    static int s_exitCount = 0;
+    ULONGLONG now = GetTickCount64();
+    if (now - s_windowStart > 60000) {
+        s_windowStart = now;
+        s_exitCount = 0;
+    }
+    if (++s_exitCount >= 2) {
+        g_crashCircuitTripped = true;
+        return false;
+    }
+    return true;
+}
 
 void CALLBACK LiveWindowEventProc(HWINEVENTHOOK, DWORD event, HWND hwnd, LONG idObject, LONG idChild, DWORD, DWORD) {
     if (g_exiting || !g_hwnd || idObject != OBJID_WINDOW || idChild != CHILDID_SELF || !hwnd) return;
@@ -58,7 +74,7 @@ void CALLBACK LiveWindowEventProc(HWINEVENTHOOK, DWORD event, HWND hwnd, LONG id
 }
 
 void TriggerAsyncReinject() {
-    if (g_exiting || !g_backend) return;
+    if (g_exiting || !g_backend || g_crashCircuitTripped) return;
     if (g_reinjectInFlight.exchange(true)) return;
     HANDLE th = CreateThread(nullptr, 0, [](LPVOID) -> DWORD {
         static DWORD s_lastPid = 0;
@@ -121,6 +137,12 @@ DWORD WINAPI ExplorerWatchThread(LPVOID) {
         DWORD w = WaitForMultipleObjects(g_stopEvent ? 2 : 1, g_stopEvent ? waits : &hExplorer, FALSE, INFINITE);
         CloseHandle(hExplorer);
         if (g_exiting || (g_stopEvent && w == WAIT_OBJECT_0)) break;
+
+        // Crash circuit breaker: if explorer.exe exits >= 2 times within 60s, stop auto-reinjecting
+        // so the user's taskbar can never get stuck in a blank crash loop.
+        if (!RecordExplorerExitAndCheckCircuit()) {
+            break;
+        }
 
         // Explorer exited; wait for the new Shell_TrayWnd to appear, then re-inject.
         for (int i = 0; i < 30 && !g_exiting; ++i) {

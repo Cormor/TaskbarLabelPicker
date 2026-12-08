@@ -208,20 +208,6 @@ constexpr winrt::guid kGroupModelInterface{
 constexpr winrt::guid kAppItemModelInterface{
     0xad068c6c, 0xec28, 0x51c1, {0x9f, 0x63, 0x53, 0x8e, 0xd6, 0x9b, 0x22, 0x8b}};
 
-void* FindAdjacentVtableSafe(void* anyAbiPtr, void* targetVtable) {
-    if (!anyAbiPtr || !targetVtable) return nullptr;
-    __try {
-        auto slots = static_cast<void**>(anyAbiPtr);
-        for (ptrdiff_t d = 0; d <= 32; ++d) {
-            if (slots[d] == targetVtable) return slots + d;
-            if (d > 0 && slots[-d] == targetVtable) return slots - d;
-        }
-    } __except (EXCEPTION_EXECUTE_HANDLER) {
-        return nullptr;
-    }
-    return nullptr;
-}
-
 GroupIdentity GetGroupIdentity(void* appItemAbi) {
     GroupIdentity result;
     if (!appItemAbi) return result;
@@ -230,14 +216,7 @@ GroupIdentity GetGroupIdentity(void* appItemAbi) {
             appItemAbi, unknown.put_void())) || !unknown) return result;
 
     winrt::com_ptr<ITaskGroup> group;
-    if (FAILED(unknown->QueryInterface(IID_ITaskGroup, group.put_void()))) {
-        static std::atomic<bool> s_loggedTaskGroupQi{false};
-        if (!s_loggedTaskGroupQi.exchange(true)) {
-            Wh_Log(L"ITaskGroup QueryInterface(IID_ITaskGroup) failed; using direct ABI pointer fallback");
-        }
-        group.copy_from(reinterpret_cast<ITaskGroup*>(unknown.get()));
-    }
-    if (!group) return result;
+    if (FAILED(unknown->QueryInterface(IID_ITaskGroup, group.put_void()))) return result;
 
     winrt::hstring appId;
     if (SUCCEEDED(group->get_AppId(winrt::put_abi(appId))) && !appId.empty()) {
@@ -296,17 +275,11 @@ GroupIdentity IdentifyGroupModel(void* implementation) {
     if (!abi || abi[1] != GroupViewModelDefaultVtable) return {};
     auto group = reinterpret_cast<IUnknown*>(abi + 1);
     winrt::com_ptr<IUnknown> item;
-    if (SUCCEEDED(group->QueryInterface(kAppItemModelInterface, item.put_void())) && item &&
-        *reinterpret_cast<void**>(item.get()) == TaskListGroupViewModel_ITaskbarAppItemViewModel_vftable) {
-        return GetGroupIdentity(item.get());
+    if (FAILED(group->QueryInterface(kAppItemModelInterface, item.put_void())) || !item ||
+        *reinterpret_cast<void**>(item.get()) != TaskListGroupViewModel_ITaskbarAppItemViewModel_vftable) {
+        return {};
     }
-    // Fallback for Windows 11 builds (e.g. 23H2) where internal WinRT IIDs differ:
-    // locate the adjacent ITaskbarAppItemViewModel subobject directly by its PDB-resolved vtable.
-    void* appItemSubobj = FindAdjacentVtableSafe(abi + 1, TaskListGroupViewModel_ITaskbarAppItemViewModel_vftable);
-    if (appItemSubobj) {
-        return GetGroupIdentity(appItemSubobj);
-    }
-    return {};
+    return GetGroupIdentity(item.get());
 }
 
 using GroupOperation = void(WINAPI*)(void*);
@@ -367,37 +340,25 @@ bool GroupPolicyMatches(void* self, Grouping expected) {
         return false;
     }
     winrt::com_ptr<IUnknown> group;
-    if (SUCCEEDED(static_cast<IUnknown*>(self)->QueryInterface(kGroupModelInterface, group.put_void())) &&
-        group && *reinterpret_cast<void**>(group.get()) == GroupViewModelDefaultVtable) {
-        return GroupingForNativeOperation(reinterpret_cast<void**>(group.get()) - 1) == expected;
+    if (FAILED(static_cast<IUnknown*>(self)->QueryInterface(kGroupModelInterface, group.put_void())) ||
+        !group || *reinterpret_cast<void**>(group.get()) != GroupViewModelDefaultVtable) {
+        return false;
     }
-    void* groupSubobj = FindAdjacentVtableSafe(self, GroupViewModelDefaultVtable);
-    if (groupSubobj) {
-        return GroupingForNativeOperation(static_cast<void**>(groupSubobj) - 1) == expected;
-    }
-    return false;
+    return GroupingForNativeOperation(reinterpret_cast<void**>(group.get()) - 1) == expected;
 }
 
 HRESULT WINAPI GroupCanExpand_Hook(void* self, bool* canExpand) {
     HRESULT result = GroupCanExpand_Original(self, canExpand);
-    if (SUCCEEDED(result)) {
-        if (*canExpand && GroupPolicyMatches(self, Grouping::Stack)) {
-            *canExpand = false;
-        } else if (!*canExpand && GroupPolicyMatches(self, Grouping::Separate)) {
-            *canExpand = true;
-        }
+    if (SUCCEEDED(result) && *canExpand && GroupPolicyMatches(self, Grouping::Stack)) {
+        *canExpand = false;
     }
     return result;
 }
 
 HRESULT WINAPI GroupCanCollapse_Hook(void* self, bool* canCollapse) {
     HRESULT result = GroupCanCollapse_Original(self, canCollapse);
-    if (SUCCEEDED(result)) {
-        if (*canCollapse && GroupPolicyMatches(self, Grouping::Separate)) {
-            *canCollapse = false;
-        } else if (!*canCollapse && GroupPolicyMatches(self, Grouping::Stack)) {
-            *canCollapse = true;
-        }
+    if (SUCCEEDED(result) && *canCollapse && GroupPolicyMatches(self, Grouping::Separate)) {
+        *canCollapse = false;
     }
     return result;
 }
@@ -584,13 +545,7 @@ TaskListGroupViewModel_OnTaskItemsCollectionChanged_Hook(void* pThis,
     // Excluded programs are matched by the group's windows, but a change of
     // the windows isn't followed by a native HasLabel notification.
     if (!g_unloading) {
-        auto identity = IdentifyGroupModel(pThis);
-        if (g_hasStackRules && identity.windows > 1) {
-            auto grouping = GroupingFor(*std::atomic_load(&g_rules), identity);
-            if (grouping != Grouping::System) {
-                ApplyGroupDecision(pThis, grouping);
-            }
-        }
+        IdentifyGroupModel(pThis);
         if (TaskListGroupViewModel_OnPropertyChanged)
             TaskListGroupViewModel_OnPropertyChanged(pThis, L"HasLabel");
     }
@@ -1229,9 +1184,6 @@ TaskbarGroups GetNativeGroups(const FrameworkElement& frameRepeater) {
             winrt::com_ptr<IUnknown> group;
             if (SUCCEEDED(candidate->QueryInterface(kGroupModelInterface, group.put_void())) &&
                 group && *reinterpret_cast<void**>(group.get()) == GroupViewModelDefaultVtable) {
-                result.groups.push_back(std::move(group));
-            } else if (void* groupSubobj = FindAdjacentVtableSafe(candidate, GroupViewModelDefaultVtable)) {
-                group.copy_from(static_cast<IUnknown*>(groupSubobj));
                 result.groups.push_back(std::move(group));
             }
         }
