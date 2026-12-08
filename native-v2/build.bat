@@ -36,10 +36,11 @@ cl /nologo /std:c++20 /O1 /Os /GL /MT /EHsc /utf-8 /DUNICODE /D_UNICODE /DNOMINM
    /I "%ROOT%\app" ^
    "%ROOT%\app\main.cpp" ^
    "%ROOT%\app\taskbar_backend.cpp" ^
+   "%ROOT%\app\updater.cpp" ^
    "%OUT%\resources.res" ^
    /Fe:"%OUT%\TaskbarLabelPicker.exe" ^
    /Fo:"%OUT%\\" ^
-   /link /SUBSYSTEM:WINDOWS /LTCG /OPT:REF /OPT:ICF user32.lib gdi32.lib dwmapi.lib shell32.lib shlwapi.lib setupapi.lib ole32.lib oleaut32.lib advapi32.lib crypt32.lib windowscodecs.lib
+   /link /SUBSYSTEM:WINDOWS /LTCG /OPT:REF /OPT:ICF user32.lib gdi32.lib dwmapi.lib shell32.lib shlwapi.lib setupapi.lib ole32.lib oleaut32.lib advapi32.lib crypt32.lib windowscodecs.lib version.lib winhttp.lib bcrypt.lib
 if errorlevel 1 exit /b 1
 
 echo === Done ===

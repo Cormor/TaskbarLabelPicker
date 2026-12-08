@@ -7,6 +7,7 @@
 #include <string>
 
 #include "taskbar_backend.h"
+#include "updater.h"
 #include "webview2_min.h"
 
 #pragma comment(lib, "user32.lib")
@@ -39,6 +40,7 @@ bool g_wvCreating = false;
 std::atomic<bool> g_exiting{false};
 std::atomic<bool> g_reinjectInFlight{false};
 std::atomic<bool> g_crashCircuitTripped{false};
+std::atomic<bool> g_liveTimerArmed{false};
 HANDLE g_stopEvent = nullptr;
 HWINEVENTHOOK g_winEventShowHide = nullptr;
 HWINEVENTHOOK g_winEventName = nullptr;
@@ -63,13 +65,21 @@ bool RecordExplorerExitAndCheckCircuit() {
 void CALLBACK LiveWindowEventProc(HWINEVENTHOOK, DWORD event, HWND hwnd, LONG idObject, LONG idChild, DWORD, DWORD) {
     if (g_exiting || !g_hwnd || idObject != OBJID_WINDOW || idChild != CHILDID_SELF || !hwnd) return;
     if (hwnd == g_hwnd) return;
-    // Ignore child windows; only top-level windows can appear on the taskbar.
-    if (event != EVENT_OBJECT_DESTROY && GetAncestor(hwnd, GA_ROOT) != hwnd) return;
+    if (event != EVENT_OBJECT_DESTROY) {
+        if (GetAncestor(hwnd, GA_ROOT) != hwnd) return;
+        LONG_PTR exStyle = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+        if ((exStyle & WS_EX_TOOLWINDOW) && !(exStyle & WS_EX_APPWINDOW)) return;
+        if (GetWindow(hwnd, GW_OWNER) != nullptr && !(exStyle & WS_EX_APPWINDOW)) return;
+    }
+    // Throttle (do not starve under rapid title updates): only arm timer when not already armed.
     if (IsWindowVisible(g_hwnd)) {
-        SetTimer(g_hwnd, IDT_LIVE_DEBOUNCE, 450, nullptr);
+        if (!g_liveTimerArmed.exchange(true)) {
+            SetTimer(g_hwnd, IDT_LIVE_DEBOUNCE, 500, nullptr);
+        }
     } else if (event == EVENT_OBJECT_SHOW || event == EVENT_OBJECT_DESTROY) {
-        // Keep history timestamps fresh even while minimized to tray (debounced to 3s).
-        SetTimer(g_hwnd, IDT_LIVE_DEBOUNCE, 3000, nullptr);
+        if (!g_liveTimerArmed.exchange(true)) {
+            SetTimer(g_hwnd, IDT_LIVE_DEBOUNCE, 3500, nullptr);
+        }
     }
 }
 
@@ -230,15 +240,14 @@ public:
         if (SUCCEEDED(args->get_WebMessageAsJson(&json)) && json) {
             if (g_backend) {
                 std::wstring msg(json);
-                g_backend->HandleWebMessage(msg, g_hwnd);
+                bool shouldPush = g_backend->HandleWebMessage(msg, g_hwnd);
                 if (!g_backend->IsHookActive() &&
-                    (msg.find(L"\"batchSet\"") != std::wstring::npos ||
+                    (msg.find(L"\"setRule\"") != std::wstring::npos ||
+                     msg.find(L"\"batchSet\"") != std::wstring::npos ||
                      msg.find(L"\"clearItems\"") != std::wstring::npos)) {
                     TriggerAsyncReinject();
                 }
-                if (msg.find(L"\"ready\"") != std::wstring::npos ||
-                    msg.find(L"\"batchSet\"") != std::wstring::npos ||
-                    msg.find(L"\"clearItems\"") != std::wstring::npos) {
+                if (shouldPush) {
                     PushStateToWebView();
                 }
             }
@@ -448,11 +457,13 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         case WM_TIMER:
             if (wp == IDT_LIVE_DEBOUNCE) {
                 KillTimer(hwnd, IDT_LIVE_DEBOUNCE);
+                g_liveTimerArmed = false;
                 RequestAsyncStatePush(true);
                 return 0;
             }
             return DefWindowProcW(hwnd, msg, wp, lp);
-        case WM_STATE_READY: {
+        case WM_STATE_READY:
+        case WM_UPDATE_STATUS: {
             auto* json = reinterpret_cast<std::wstring*>(lp);
             if (json) {
                 if (g_wv) g_wv->PostWebMessageAsJson(json->c_str());
@@ -524,6 +535,12 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR cmdLine, int) {
 
     g_hInst = hInst;
     g_wmTaskbarCreated = RegisterWindowMessageW(L"TaskbarCreated");
+
+    // Clean up any `.old` executable left over from a verified self-update.
+    wchar_t selfExe[MAX_PATH]{};
+    if (GetModuleFileNameW(nullptr, selfExe, MAX_PATH)) {
+        DeleteFileW((std::wstring(selfExe) + L".old").c_str());
+    }
 
     TaskbarBackend backend;
     g_backend = &backend;

@@ -158,9 +158,17 @@
 
     <div id="tab-update" class="tlp-tab-panel lx-stack" hidden>
       <div class="lx-surface lx-stack">
-        <strong>当前版本：v0.2.13（原生单文件轻量版）</strong>
-        <span style="font-size:0.8125rem;color:var(--text-muted)">体积 &lt; 1 MB · 砺行共享组件 0.3.0 · 原生 C++ + 系统 WebView2</span>
-        <button type="button" class="lx-button lx-button--primary" onclick="send({cmd:'openReleases'})">前往 GitHub Releases</button>
+        <strong id="verLabel">当前版本：v0.3.0（原生单文件轻量版）</strong>
+        <span style="font-size:0.8125rem;color:var(--text-muted)">体积 &lt; 1 MB · 砺行共享组件 0.3.0 · 内置 CNG 公钥验签</span>
+        <div id="updateStatusBox" class="lx-status" data-tone="info" style="display:none">
+          <span id="updateStatusText"></span>
+        </div>
+        <pre id="updateNotesBox" style="display:none;margin:0;padding:10px;border-radius:6px;background:var(--canvas);border:1px solid var(--border);font-size:0.8rem;white-space:pre-wrap;max-height:180px;overflow:auto;color:var(--text-muted)"></pre>
+        <div class="lx-row">
+          <button id="checkUpdateBtn" type="button" class="lx-button lx-button--primary" onclick="send({cmd:'checkUpdate'})">检查更新</button>
+          <button id="applyUpdateBtn" type="button" class="lx-button lx-button--primary" style="display:none" onclick="send({cmd:'applyUpdate'})">下载并更新</button>
+          <button type="button" class="lx-button" onclick="send({cmd:'openReleases'})">GitHub Releases</button>
+        </div>
       </div>
     </div>
 
@@ -291,6 +299,22 @@ function syncStackInput(chk, st){
 function patchRowDom(it){
   const row = document.querySelector(`.tlp-row[data-id="${CSS.escape(it.identity)}"]`);
   if (!row) return false;
+  const nameEl = row.querySelector('.tlp-name');
+  const nextTitle = it.title || it.identity;
+  if (nameEl && nameEl.textContent !== nextTitle) nameEl.textContent = nextTitle;
+  // Upgrade fallback initial box to real icon image once icon arrives
+  if (it.icon) {
+    const icoEl = row.querySelector('.tlp-ico');
+    const wantSrc = `data:image/png;base64,${it.icon}`;
+    if (icoEl && icoEl.tagName !== 'IMG') {
+      const img = document.createElement('img');
+      img.className = 'tlp-ico';
+      img.src = wantSrc;
+      icoEl.replaceWith(img);
+    } else if (icoEl && icoEl.tagName === 'IMG' && icoEl.src !== wantSrc) {
+      icoEl.src = wantSrc;
+    }
+  }
   const sel = rowSelects.get(it.identity);
   if (sel && sel.setValue) sel.setValue(it.iconOnly ? 'icon' : 'label');
   syncStackInput(row.querySelector('.tlp-stack-chk'), it.stack);
@@ -446,9 +470,40 @@ document.getElementById('cleanupAskBtn').onclick = () => document.getElementById
 document.getElementById('cleanupCancelBtn').onclick = () => document.getElementById('cleanupConfirmBar').classList.remove('show');
 document.getElementById('cleanupOkBtn').onclick = () => send({ cmd: 'cleanupAndExit' });
 
+function handleUpdateStatus(u){
+  const box = document.getElementById('updateStatusBox');
+  const txt = document.getElementById('updateStatusText');
+  const notes = document.getElementById('updateNotesBox');
+  const checkBtn = document.getElementById('checkUpdateBtn');
+  const applyBtn = document.getElementById('applyUpdateBtn');
+  if (!box || !txt) return;
+  box.style.display = 'flex';
+  const toneMap = { checking: 'info', downloading: 'info', latest: 'success', available: 'warning', error: 'danger' };
+  box.setAttribute('data-tone', toneMap[u.state] || 'info');
+  txt.textContent = u.message || '';
+  checkBtn.disabled = (u.state === 'checking' || u.state === 'downloading');
+  applyBtn.style.display = (u.state === 'available') ? 'inline-flex' : 'none';
+  if (u.notes) {
+    notes.style.display = 'block';
+    notes.textContent = u.notes;
+  } else {
+    notes.style.display = 'none';
+  }
+}
+
 if (window.chrome && window.chrome.webview) {
   window.chrome.webview.addEventListener('message', e => {
-    if (e.data && e.data.type === 'state') { state = e.data; render(false); }
+    if (!e.data) return;
+    if (e.data.type === 'state') {
+      state = e.data;
+      if (state.version) {
+        const vl = document.getElementById('verLabel');
+        if (vl) vl.textContent = `当前版本：v${state.version}（原生单文件轻量版）`;
+      }
+      render(false);
+    } else if (e.data.type === 'updateStatus') {
+      handleUpdateStatus(e.data);
+    }
   });
 }
 send({ cmd: 'ready' });

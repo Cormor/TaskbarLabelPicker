@@ -2,10 +2,11 @@
 
 1 ICON "..\\..\\resources\\windows-x64\\taskbar-label-picker.ico"
 101 RCDATA "..\\build\\payload.cab"
+103 RCDATA "..\\..\\resources\\windows-x64\\update\\release-certificate.cer"
 
 1 VERSIONINFO
-FILEVERSION 0,2,0,0
-PRODUCTVERSION 0,2,0,0
+FILEVERSION 0,3,0,0
+PRODUCTVERSION 0,3,0,0
 FILEOS 0x40004L
 FILETYPE 0x1L
 BEGIN
@@ -15,11 +16,11 @@ BEGIN
         BEGIN
             VALUE "CompanyName", "Lixing"
             VALUE "FileDescription", "任务栏标签（单文件轻量版）"
-            VALUE "FileVersion", "0.2.0"
+            VALUE "FileVersion", "0.3.0"
             VALUE "InternalName", "TaskbarLabelPicker"
             VALUE "OriginalFilename", "TaskbarLabelPicker.exe"
             VALUE "ProductName", "任务栏标签"
-            VALUE "ProductVersion", "0.2.0"
+            VALUE "ProductVersion", "0.3.0"
         END
     END
     BLOCK "VarFileInfo"

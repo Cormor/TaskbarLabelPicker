@@ -1,5 +1,7 @@
 #include "minhook_x64.h"
 
+#include <tlhelp32.h>
+
 #include <cstdint>
 #include <cstring>
 #include <mutex>
@@ -78,6 +80,27 @@ DecodedInsn DecodeX64(const BYTE* p, size_t maxLen) {
             break;
         }
     }
+    // VEX 2-byte (C5) / 3-byte (C4) prefixes (AVX/BMI in modern Windows binaries)
+    if (pos < maxLen && (p[pos] == 0xC5 || p[pos] == 0xC4)) {
+        BYTE vex = p[pos++];
+        size_t mapSelect = 1;
+        if (vex == 0xC4) {
+            if (pos + 2 >= maxLen) { r.unsupported = true; return r; }
+            mapSelect = p[pos] & 0x1F;
+            pos += 2;
+        } else {
+            if (pos + 1 >= maxLen) { r.unsupported = true; return r; }
+            pos += 1;
+        }
+        BYTE vop = p[pos++];
+        (void)vop;
+        pos = DecodeModRM(p, maxLen, pos, r.isRipRel, r.dispOffset);
+        if (pos == 0) { r.unsupported = true; return r; }
+        if (mapSelect == 3) pos += 1;  // 0F 3A map has imm8
+        r.len = pos;
+        return r;
+    }
+
     // REX prefix
     if (pos < maxLen && (p[pos] & 0xF0) == 0x40) {
         rexW = (p[pos] & 0x08) != 0;
@@ -172,6 +195,12 @@ DecodedInsn DecodeX64(const BYTE* p, size_t maxLen) {
         r.len = pos;
         return r;
     }
+    if (op >= 0xA0 && op <= 0xA3) {
+        // MOV AL/AX/EAX/RAX, moffs64 (64-bit address-size default)
+        pos += 8;
+        r.len = pos;
+        return r;
+    }
     if (op == 0xC2) {
         pos += 2;
         r.len = pos;
@@ -225,7 +254,7 @@ void* AllocNear(void* target, size_t size) {
     uintptr_t lo = (base > maxDelta) ? (base - maxDelta) : gran;
     uintptr_t hi = base + maxDelta;
 
-    for (uintptr_t addr = (base & ~(gran - 1)); addr < hi; addr += gran) {
+    for (uintptr_t addr = (base & ~(gran - 1)); addr < hi; ) {
         MEMORY_BASIC_INFORMATION mbi{};
         if (!VirtualQuery(reinterpret_cast<void*>(addr), &mbi, sizeof(mbi))) break;
         if (mbi.State == MEM_FREE && mbi.RegionSize >= size) {
@@ -233,8 +262,10 @@ void* AllocNear(void* target, size_t size) {
                                    MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE);
             if (p) return p;
         }
-        addr = reinterpret_cast<uintptr_t>(mbi.BaseAddress) + mbi.RegionSize;
-        addr = (addr + gran - 1) & ~(gran - 1);
+        uintptr_t next = reinterpret_cast<uintptr_t>(mbi.BaseAddress) + mbi.RegionSize;
+        next = (next + gran - 1) & ~(gran - 1);
+        if (next <= addr) break;
+        addr = next;
     }
     for (uintptr_t addr = (base & ~(gran - 1)); addr > lo; ) {
         if (addr < gran) break;
@@ -274,6 +305,56 @@ bool WriteMemory(void* dst, const void* src, size_t len) {
     return true;
 }
 
+std::vector<HANDLE> FreezeOtherThreads() {
+    std::vector<HANDLE> suspended;
+    DWORD selfPid = GetCurrentProcessId();
+    DWORD selfTid = GetCurrentThreadId();
+    HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
+    if (snap == INVALID_HANDLE_VALUE) return suspended;
+    THREADENTRY32 te{sizeof(te)};
+    if (Thread32First(snap, &te)) {
+        do {
+            if (te.dwSize >= FIELD_OFFSET(THREADENTRY32, th32OwnerProcessID) + sizeof(te.th32OwnerProcessID) &&
+                te.th32OwnerProcessID == selfPid && te.th32ThreadID != selfTid) {
+                HANDLE hThread = OpenThread(THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT | THREAD_SET_CONTEXT, FALSE, te.th32ThreadID);
+                if (hThread) {
+                    if (SuspendThread(hThread) != static_cast<DWORD>(-1)) {
+                        suspended.push_back(hThread);
+                    } else {
+                        CloseHandle(hThread);
+                    }
+                }
+            }
+            te.dwSize = sizeof(te);
+        } while (Thread32Next(snap, &te));
+    }
+    CloseHandle(snap);
+    return suspended;
+}
+
+void RelocateSuspendedThreadIps(const std::vector<HANDLE>& threads, const HookEntry& h, bool enabling) {
+    uintptr_t srcStart = enabling ? reinterpret_cast<uintptr_t>(h.target) : reinterpret_cast<uintptr_t>(h.trampoline);
+    uintptr_t dstStart = enabling ? reinterpret_cast<uintptr_t>(h.trampoline) : reinterpret_cast<uintptr_t>(h.target);
+    for (HANDLE hThread : threads) {
+        CONTEXT ctx{};
+        ctx.ContextFlags = CONTEXT_CONTROL;
+        if (GetThreadContext(hThread, &ctx)) {
+            if (ctx.Rip >= srcStart && ctx.Rip < srcStart + h.patchSize) {
+                ctx.Rip = dstStart + (ctx.Rip - srcStart);
+                SetThreadContext(hThread, &ctx);
+            }
+        }
+    }
+}
+
+void UnfreezeThreads(std::vector<HANDLE>& threads) {
+    for (HANDLE hThread : threads) {
+        ResumeThread(hThread);
+        CloseHandle(hThread);
+    }
+    threads.clear();
+}
+
 }  // namespace
 
 bool Initialize() {
@@ -284,6 +365,8 @@ bool Initialize() {
 
 void Uninitialize() {
     DisableAllHooks();
+    // Wait briefly so any thread already inside a trampoline finishes returning before we free executable pages.
+    Sleep(250);
     std::lock_guard<std::mutex> lock(g_lock);
     for (auto& h : g_hooks) {
         if (h.trampoline) {
@@ -365,29 +448,36 @@ bool CreateHook(void* target, void* detour, void** original) {
 
 bool EnableAllHooks() {
     std::lock_guard<std::mutex> lock(g_lock);
+    auto frozen = FreezeOtherThreads();
+    bool ok = true;
     for (auto& h : g_hooks) {
         if (h.enabled) continue;
         intptr_t rel = reinterpret_cast<intptr_t>(h.detour) -
                        (reinterpret_cast<intptr_t>(h.target) + 5);
-        if (rel < INT32_MIN || rel > INT32_MAX) return false;
+        if (rel < INT32_MIN || rel > INT32_MAX) { ok = false; break; }
         BYTE patch[16];
         memset(patch, 0x90, sizeof(patch));
         patch[0] = 0xE9;
         int32_t rel32 = static_cast<int32_t>(rel);
         memcpy(patch + 1, &rel32, 4);
-        if (!WriteMemory(h.target, patch, h.patchSize)) return false;
+        if (!WriteMemory(h.target, patch, h.patchSize)) { ok = false; break; }
+        RelocateSuspendedThreadIps(frozen, h, true);
         h.enabled = true;
     }
-    return true;
+    UnfreezeThreads(frozen);
+    return ok;
 }
 
 bool DisableAllHooks() {
     std::lock_guard<std::mutex> lock(g_lock);
+    auto frozen = FreezeOtherThreads();
     for (auto& h : g_hooks) {
         if (!h.enabled) continue;
         WriteMemory(h.target, h.backup, h.patchSize);
+        RelocateSuspendedThreadIps(frozen, h, false);
         h.enabled = false;
     }
+    UnfreezeThreads(frozen);
     return true;
 }
 

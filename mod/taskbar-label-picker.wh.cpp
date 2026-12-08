@@ -158,18 +158,22 @@ Label LabelForKey(const Rules& rules, const std::wstring& key) {
     return Label::System;
 }
 
+Label LabelForIdentity(const Rules& rules, const std::wstring& appKey, const std::wstring& processKey) {
+    // Unified precedence across both window and group buttons:
+    // if either id: or path: explicitly enables icon-only, hide the label.
+    if (!appKey.empty() && ContainsRule(rules, appKey)) return Label::Hide;
+    if (!processKey.empty() && ContainsRule(rules, processKey)) return Label::Hide;
+    if (!appKey.empty() && ContainsRule(rules, L"show:" + appKey)) return Label::Show;
+    if (!processKey.empty() && ContainsRule(rules, L"show:" + processKey)) return Label::Show;
+    return Label::System;
+}
+
 Label LabelForWindow(std::wstring_view appId, HWND window) {
     auto rules = std::atomic_load(&g_rules);
     std::wstring idKey = appId.empty() ? std::wstring{} : (L"id:" + std::wstring(appId));
     auto path = WindowProcessPath(window);
     std::wstring pathKey = path.empty() ? std::wstring{} : (L"path:" + path);
-
-    // If either id: or path: explicitly enables icon-only, hide the label.
-    if (!idKey.empty() && ContainsRule(*rules, idKey)) return Label::Hide;
-    if (!pathKey.empty() && ContainsRule(*rules, pathKey)) return Label::Hide;
-    if (!idKey.empty() && ContainsRule(*rules, L"show:" + idKey)) return Label::Show;
-    if (!pathKey.empty() && ContainsRule(*rules, L"show:" + pathKey)) return Label::Show;
-    return Label::System;
+    return LabelForIdentity(*rules, idKey, pathKey);
 }
 
 enum class Grouping { System, Stack, Separate };
@@ -443,8 +447,7 @@ HRESULT WINAPI TaskListGroupViewModel_ITaskbarAppItemViewModel_get_HasLabel_Hook
     if (FAILED(result) || g_unloading) return result;
 
     auto identity = GetGroupIdentity(self);
-    auto label = LabelForKey(*rules, identity.appKey);
-    if (label == Label::System) label = LabelForKey(*rules, identity.processKey);
+    auto label = LabelForIdentity(*rules, identity.appKey, identity.processKey);
     if (label == Label::Hide) {
         *hasLabel = false;
     } else if (identity.windows > 0) {
@@ -552,8 +555,6 @@ TaskListGroupViewModel_OnTaskItemsCollectionChanged_t
 void WINAPI
 TaskListGroupViewModel_OnTaskItemsCollectionChanged_Hook(void* pThis,
                                                          void* args) {
-    Wh_Log(L">");
-
     TaskListGroupViewModel_OnTaskItemsCollectionChanged_Original(pThis, args);
 
     // Excluded programs are matched by the group's windows, but a change of
@@ -932,8 +933,6 @@ void AlignStackIndicator(const Grid& panel, const Grid& stackGroup, double stack
     if (!saved.HasKey(key)) saved.Insert(key, winrt::box_value(translation.x));
     translation.x = desiredX;
     indicator.Translation(translation);
-    Wh_Log(L"Stack indicator: native=%.2f target=%.2f translation=%.2f width=%.2f",
-           nativeCenterX, stackCenterX, desiredX, indicator.ActualWidth());
 }
 
 void UpdateStackIcon(const FrameworkElement& button) {
@@ -1037,11 +1036,6 @@ void UpdateStackIcon(const FrameworkElement& button) {
     auto backTransform = stackGroup.Children().GetAt(0).as<Image>().RenderTransform().as<CompositeTransform>();
     auto transform = stackGroup.RenderTransform().as<CompositeTransform>();
     const double offset = anchorOffset - spacing / 2;
-    if (transform.TranslateX() != offset || transform.ScaleX() != scale) {
-        Wh_Log(L"Stack layout: anchor=%s offset=%.2f revealPx=%.2f scale=%.2f plateWidth=%.2f",
-               labeled ? L"labelled slot" : background ? L"hover plate" : L"icon slot",
-               anchorOffset, reveal * dpi, scale, background ? background.ActualWidth() : 0);
-    }
     if (backTransform.TranslateX() != spacing) backTransform.TranslateX(spacing);
     if (transform.CenterX() != (width + spacing) / 2) transform.CenterX((width + spacing) / 2);
     if (transform.CenterY() != height / 2) transform.CenterY(height / 2);

@@ -132,6 +132,7 @@ bool DownloadPdb(const PdbIdentity& id, const std::wstring& destPath) {
                                      WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
                                      WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
     if (!hSession) return false;
+    WinHttpSetTimeouts(hSession, 8000, 8000, 10000, 15000);
 
     HINTERNET hConnect = WinHttpConnect(hSession, L"msdl.microsoft.com",
                                         INTERNET_DEFAULT_HTTPS_PORT, 0);
