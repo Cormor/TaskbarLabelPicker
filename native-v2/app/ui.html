@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="zh-CN" data-theme="light" data-palette="gold" data-a11y="standard">
+<html lang="zh-CN" data-theme="dark" data-palette="gold" data-a11y="standard">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
@@ -7,33 +7,42 @@
 <link rel="stylesheet" href="tokens.css">
 <link rel="stylesheet" href="components.css">
 <style>
-  html, body { height: 100%; margin: 0; overflow: hidden; background: var(--canvas); color: var(--text); font: 0.9375rem/1.5 var(--font-sans); user-select: none; }
-  body { display: flex; flex-direction: column; }
-  .tlp-topbar { display: flex; align-items: center; gap: var(--space-2); padding: var(--space-3) var(--space-4); background: var(--surface); border-bottom: 1px solid var(--border); flex-shrink: 0; }
-  .tlp-title-group { display: flex; align-items: center; gap: var(--space-2); min-width: 0; flex: 1; overflow: hidden; }
-  .tlp-title { font-size: 1.0625rem; font-weight: 600; margin: 0; white-space: nowrap; }
-  .tlp-title-group .lx-chip { flex-shrink: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  html, body { height: 100%; margin: 0; overflow: hidden; background: var(--canvas); color: var(--text); font: 0.9375rem/1.45 var(--font-sans); user-select: none; }
+  body { display: flex; flex-direction: column; padding: var(--space-4); gap: var(--space-3); box-sizing: border-box; }
+  .tlp-topbar { display: flex; align-items: center; gap: var(--space-2); flex-shrink: 0; }
+  .tlp-title-group { display: flex; align-items: center; gap: var(--space-2); min-width: 0; flex: 1; }
+  .tlp-title { font-size: 1.25rem; font-weight: 700; margin: 0; white-space: nowrap; letter-spacing: -0.01em; }
   .tlp-topbar .lx-button, .tlp-topbar .lx-support-button { min-height: 44px; height: 44px; white-space: nowrap; flex-shrink: 0; }
-  .tlp-filters { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-2); padding: var(--space-2) var(--space-4); background: var(--surface); border-bottom: 1px solid var(--border); flex-shrink: 0; }
-  .tlp-search { position: relative; flex: 1 1 218px; min-width: 218px; display: flex; align-items: center; gap: var(--space-1); }
-  .tlp-search .lx-input { width: 100%; }
-  .tlp-select { width: 146px; flex: 0 0 146px; }
-  .tlp-batch { display: none; flex-direction: column; gap: var(--space-2); padding: var(--space-2) var(--space-4); background: var(--surface-raised, var(--surface)); border-bottom: 1px solid var(--border); flex-shrink: 0; }
+  .tlp-filters { display: flex; align-items: flex-end; gap: var(--space-2); flex-shrink: 0; }
+  .tlp-search-field { flex: 1 1 218px; min-width: 180px; }
+  .tlp-search-row { display: flex; align-items: center; gap: var(--space-1); }
+  .tlp-search-row .lx-input { width: 100%; min-height: 40px; }
+  .tlp-filter-sel { width: 146px; flex: 0 0 146px; }
+  .tlp-filter-sel .lx-combobox { width: 100%; min-height: 40px; }
+  .tlp-mode-col { display: flex; flex-direction: column; gap: 4px; width: 154px; }
+  .tlp-mode-col > span { font-size: 0.75rem; color: var(--text-muted); }
+  .tlp-mode-col .lx-combobox { width: 154px; min-height: 36px; height: 36px; }
+  .tlp-batch { display: none; flex-direction: column; gap: var(--space-2); padding: var(--space-2) var(--space-3); border-radius: var(--radius-md); border: 1px solid var(--border); background: var(--surface); flex-shrink: 0; }
   .tlp-batch.show { display: flex; }
   .tlp-batch-row { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-2); }
-  .tlp-confirm-bar { display: none; align-items: center; justify-content: space-between; gap: var(--space-2); padding: var(--space-2) var(--space-3); border-radius: var(--radius-sm); border: 1px solid var(--border); background: var(--canvas); font-size: 0.8125rem; }
+  .tlp-confirm-bar { display: none; align-items: center; justify-content: space-between; gap: var(--space-2); }
   .tlp-confirm-bar.show { display: flex; }
-  .tlp-list { flex: 1; overflow-y: auto; padding: 0 var(--space-4) var(--space-4); }
-  .tlp-sec-hdr { position: sticky; top: 0; z-index: 2; background: var(--canvas); padding: var(--space-3) var(--space-1) var(--space-2); font-size: 0.8125rem; font-weight: 600; color: var(--text-muted); display: flex; justify-content: space-between; }
-  .tlp-row { display: flex; align-items: center; gap: var(--space-3); min-height: 62px; padding: var(--space-2) var(--space-3); margin-bottom: var(--space-2); border-radius: var(--radius-md); border: 1px solid var(--border); background: var(--surface); }
+  .tlp-list-shell { flex: 1; min-height: 0; overflow-y: auto; border: 1px solid var(--border); border-radius: var(--radius-md, 8px); background: var(--surface); scrollbar-width: thin; scrollbar-color: var(--text-muted) transparent; }
+  .tlp-list-shell::-webkit-scrollbar { width: 8px; }
+  .tlp-list-shell::-webkit-scrollbar-thumb { background: var(--border); border-radius: 4px; }
+  .tlp-sec-hdr { position: sticky; top: 0; z-index: 2; background: var(--surface-raised, var(--surface)); border-bottom: 1px solid var(--border); padding: 8px 16px; font-size: 0.8125rem; font-weight: 600; color: var(--text-muted); display: flex; justify-content: space-between; align-items: center; }
+  .tlp-row { display: flex; align-items: center; gap: 12px; min-height: 58px; padding: 6px 14px; border-bottom: 1px solid var(--border); }
+  .tlp-row:last-child { border-bottom: none; }
   .tlp-row.selectable { cursor: pointer; }
-  .tlp-row.selected { border-color: var(--accent-fill); background: var(--selection); color: var(--on-selection); }
-  .tlp-ico { width: 32px; height: 32px; border-radius: var(--radius-sm); background: var(--canvas); flex-shrink: 0; object-fit: contain; display: flex; align-items: center; justify-content: center; font-weight: 600; font-size: 0.875rem; color: var(--text-muted); }
+  .tlp-row.selectable:hover { background: var(--surface-hover, rgba(255,255,255,.04)); }
+  .tlp-row.selected { background: var(--selection); color: var(--on-selection); }
+  .tlp-ico { width: 32px; height: 32px; border-radius: 7px; background: var(--canvas); border: 1px solid var(--border); flex-shrink: 0; object-fit: contain; display: flex; align-items: center; justify-content: center; font-weight: 600; font-size: 0.875rem; color: var(--text-muted); }
   .tlp-meta { flex: 1; min-width: 0; }
-  .tlp-name { font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  .tlp-sub { font-size: 0.75rem; color: var(--text-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  .tlp-controls { display: flex; align-items: center; gap: var(--space-2); flex-shrink: 0; }
-  .tlp-mode-seg { width: 154px; }
+  .tlp-name { font-size: 0.9375rem; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .tlp-controls { display: flex; align-items: center; gap: 16px; flex-shrink: 0; }
+  .tlp-stack-col { display: flex; flex-direction: column; align-items: flex-start; min-width: 74px; }
+  .tlp-stack-col .lx-choice { min-block-size: auto; padding: 2px 4px; font-size: 0.875rem; }
+  .tlp-stack-sub { font-size: 0.72rem; color: var(--text-muted); padding-left: 4px; }
   dialog.tlp-drawer-dlg { width: 400px; max-width: 92vw; }
   .tlp-drawer-hdr { display: flex; align-items: center; justify-content: space-between; margin-bottom: var(--space-3); }
   .tlp-drawer-hdr h3 { margin: 0; font-size: 1rem; }
@@ -45,32 +54,29 @@
   <div class="tlp-title-group">
     <h1 class="tlp-title">任务栏标签</h1>
     <span id="countChip" class="lx-chip">0 / 500</span>
-    <span id="statusChip" class="lx-chip">检测中</span>
   </div>
   <button id="batchBtn" type="button" class="lx-button">批量选择</button>
-  <span id="supportBtnHost"></span>
+  <button id="supportBtn" type="button">支持开发</button>
   <button id="settingsBtn" type="button" class="lx-button">设置</button>
 </header>
 
 <section class="tlp-filters">
-  <div class="tlp-search">
-    <input id="searchInput" class="lx-input" type="search" placeholder="搜索应用名称或路径…">
-    <button id="clearSearch" type="button" class="lx-button" style="display:none">清除</button>
+  <div class="lx-field tlp-search-field">
+    <label for="searchInput">搜索应用名称或路径</label>
+    <div class="tlp-search-row">
+      <input id="searchInput" class="lx-input" type="search" placeholder="">
+      <button id="clearSearch" type="button" class="lx-button" style="display:none">清除</button>
+    </div>
   </div>
-  <select id="modeFilter" class="lx-select tlp-select" aria-label="显示方式筛选">
-    <option value="all">全部显示方式</option>
-    <option value="icon">仅图标</option>
-    <option value="label">显示标签</option>
-    <option value="stack">已开启叠放</option>
-    <option value="plain">未开启仅图标或叠放</option>
-  </select>
-  <select id="stateFilter" class="lx-select tlp-select" aria-label="应用状态筛选">
-    <option value="all">全部状态</option>
-    <option value="live">当前任务栏</option>
-    <option value="history">历史应用</option>
-    <option value="saved">其他已保存</option>
-  </select>
-  <button id="resetFilter" type="button" class="lx-button" style="display:none">重置筛选</button>
+  <div class="lx-field tlp-filter-sel">
+    <label>显示方式</label>
+    <div id="modeFilterHost"></div>
+  </div>
+  <div class="lx-field tlp-filter-sel">
+    <label>应用状态</label>
+    <div id="stateFilterHost"></div>
+  </div>
+  <button id="resetFilter" type="button" class="lx-button" style="display:none;min-height:40px">重置筛选</button>
 </section>
 
 <section id="batchBar" class="tlp-batch">
@@ -83,7 +89,7 @@
     <button id="bStackOff" type="button" class="lx-button" onclick="batchApply('stack',false)">分开</button>
     <button id="batchClearBtn" type="button" class="lx-button lx-button--danger">清理历史与规则</button>
   </div>
-  <div id="batchConfirmBar" class="tlp-confirm-bar">
+  <div id="batchConfirmBar" class="lx-status tlp-confirm-bar" data-tone="warning">
     <span id="batchConfirmText"></span>
     <div class="lx-row">
       <button id="batchConfirmOk" type="button" class="lx-button lx-button--danger">确认清理</button>
@@ -92,7 +98,7 @@
   </div>
 </section>
 
-<main id="listWrap" class="tlp-list">
+<main id="listWrap" class="tlp-list-shell">
   <div class="lx-empty">正在读取任务栏应用…</div>
 </main>
 
@@ -140,7 +146,7 @@
         <strong>单文件移除与清理</strong>
         <span style="font-size:0.8125rem;color:var(--text-muted)">关闭开机启动并清理运行态缓存后，直接删除单文件即可移除（规则与历史保留在 %USERPROFILE%\.lixing\TaskbarLabelPicker）。</span>
         <button id="cleanupAskBtn" type="button" class="lx-button lx-button--danger">清理启动项并退出</button>
-        <div id="cleanupConfirmBar" class="tlp-confirm-bar">
+        <div id="cleanupConfirmBar" class="lx-status tlp-confirm-bar" data-tone="warning">
           <span>将关闭开机启动并退出，规则与历史保留。</span>
           <div class="lx-row">
             <button id="cleanupOkBtn" type="button" class="lx-button lx-button--danger">确认</button>
@@ -152,7 +158,7 @@
 
     <div id="tab-update" class="tlp-tab-panel lx-stack" hidden>
       <div class="lx-surface lx-stack">
-        <strong>当前版本：v0.2.0（原生单文件轻量版）</strong>
+        <strong>当前版本：v0.2.2（原生单文件轻量版）</strong>
         <span style="font-size:0.8125rem;color:var(--text-muted)">体积 &lt; 1 MB · 砺行共享组件 0.3.0 · 原生 C++ + 系统 WebView2</span>
         <button type="button" class="lx-button lx-button--primary" onclick="send({cmd:'openReleases'})">前往 GitHub Releases</button>
       </div>
@@ -183,18 +189,19 @@ const lx = globalThis.LixingComponents;
 let state = { applied: false, theme: 'system', autoNew: 'keep', startup: false, items: [] };
 let batchMode = false;
 let selected = new Set();
-let rowSegments = [];
+let lastStructureKey = '';
+let modeFilterVal = 'all';
+let stateFilterVal = 'all';
+let rowSelects = new Map();
 
 function send(msg){
   if (window.chrome && window.chrome.webview) window.chrome.webview.postMessage(msg);
 }
 
-// Instantiate official LixingComponents 0.3.0 widgets
 const supportDrawer = new lx.Drawer(document.getElementById('supportDialog'), { side: 'right' });
 const settingsDrawer = new lx.Drawer(document.getElementById('settingsDialog'), { side: 'right' });
 
-const supportBtnWrap = document.getElementById('supportBtnHost');
-new lx.SupportButton(supportBtnWrap, { onClick: () => supportDrawer.open() });
+new lx.SupportButton(document.getElementById('supportBtn'), { onClick: () => supportDrawer.open() });
 document.getElementById('settingsBtn').onclick = () => settingsDrawer.open();
 
 new lx.SupportDevelopment(document.getElementById('supportHost'), {
@@ -207,26 +214,54 @@ new lx.SupportDevelopment(document.getElementById('supportHost'), {
 new lx.Tabs(document.getElementById('settingsTabs'), { label: '设置分组', value: 'tab-general' });
 new lx.Accordion(document.getElementById('aboutAccordion'), { single: true });
 
+const modeFilterSel = new lx.Select(document.getElementById('modeFilterHost'), {
+  label: '显示方式',
+  value: 'all',
+  options: [
+    { value: 'all', label: '全部显示方式' },
+    { value: 'icon', label: '仅图标' },
+    { value: 'label', label: '显示标签' },
+    { value: 'stack', label: '已开启叠放' },
+    { value: 'plain', label: '未开启仅图标或叠放' }
+  ],
+  onChange: v => { modeFilterVal = v; selected.clear(); render(true); }
+});
+
+const stateFilterSel = new lx.Select(document.getElementById('stateFilterHost'), {
+  label: '应用状态',
+  value: 'all',
+  options: [
+    { value: 'all', label: '全部状态' },
+    { value: 'live', label: '当前任务栏' },
+    { value: 'history', label: '历史应用' },
+    { value: 'saved', label: '其他已保存' }
+  ],
+  onChange: v => { stateFilterVal = v; selected.clear(); render(true); }
+});
+
 const themeSeg = new lx.Segments(document.getElementById('themeSeg'), {
-  label: '外观主题', value: 'system', onChange: v => send({ cmd: 'setTheme', value: v })
+  label: '外观主题', value: 'system',
+  onChange: v => { state.theme = v; applyTheme(v); send({ cmd: 'setTheme', value: v }); }
 });
 const autoNewSeg = new lx.Segments(document.getElementById('autoNewSeg'), {
-  label: '新应用默认策略', value: 'keep', onChange: v => send({ cmd: 'setAutoNew', value: v })
+  label: '新应用默认策略', value: 'keep',
+  onChange: v => { state.autoNew = v; send({ cmd: 'setAutoNew', value: v }); }
 });
 const startupSw = new lx.Switch(document.getElementById('startupSwitch'), {
-  row: true, checked: false, onChange: checked => send({ cmd: 'setStartup', value: checked })
+  row: true, checked: false,
+  onChange: checked => { state.startup = checked; send({ cmd: 'setStartup', value: checked }); }
 });
 
 function applyTheme(t){
   const dark = t === 'dark' || (t === 'system' && window.matchMedia('(prefers-color-scheme:dark)').matches);
   document.documentElement.setAttribute('data-theme', dark ? 'dark' : 'light');
-  themeSeg.setValue(t, { silent: true });
+  themeSeg.setValue(t);
 }
 
 function filteredItems(){
   const q = document.getElementById('searchInput').value.trim().toLowerCase();
-  const mf = document.getElementById('modeFilter').value;
-  const sf = document.getElementById('stateFilter').value;
+  const mf = modeFilterVal;
+  const sf = stateFilterVal;
   document.getElementById('clearSearch').style.display = q.length > 0 ? 'inline-flex' : 'none';
   document.getElementById('resetFilter').style.display = (mf !== 'all' || sf !== 'all') ? 'inline-flex' : 'none';
 
@@ -241,12 +276,34 @@ function filteredItems(){
   });
 }
 
-function render(){
+function stackSubText(st){
+  if (st === 'stack') return '已叠放';
+  if (st === 'separate') return '分开窗口';
+  return '跟随系统';
+}
+
+function syncStackInput(chk, st){
+  if (!chk) return;
+  chk.checked = (st === 'stack');
+  chk.indeterminate = (st !== 'stack' && st !== 'separate');
+}
+
+function patchRowDom(it){
+  const row = document.querySelector(`.tlp-row[data-id="${CSS.escape(it.identity)}"]`);
+  if (!row) return false;
+  const sel = rowSelects.get(it.identity);
+  if (sel && sel.setValue) sel.setValue(it.iconOnly ? 'icon' : 'label');
+  syncStackInput(row.querySelector('.tlp-stack-chk'), it.stack);
+  const sub = row.querySelector('.tlp-stack-sub');
+  if (sub) sub.textContent = stackSubText(it.stack);
+  return true;
+}
+
+function render(forceRebuild = false){
   document.getElementById('countChip').textContent = `${state.items.length} / 500`;
-  document.getElementById('statusChip').textContent = state.applied ? '已生效' : '等待模块';
   applyTheme(state.theme || 'system');
-  autoNewSeg.setValue(state.autoNew || 'keep', { silent: true });
-  startupSw.setChecked(!!state.startup, { silent: true });
+  autoNewSeg.setValue(state.autoNew || 'keep');
+  startupSw.setChecked(!!state.startup);
 
   document.getElementById('batchBtn').textContent = batchMode ? '完成选择' : '批量选择';
   document.getElementById('batchBar').classList.toggle('show', batchMode);
@@ -257,10 +314,17 @@ function render(){
   });
   if (noSel) document.getElementById('batchConfirmBar').classList.remove('show');
 
-  rowSegments.forEach(s => { if (s && s.destroy) s.destroy(); });
-  rowSegments = [];
-
   const list = filteredItems();
+  const structureKey = (batchMode ? 'B:' : 'N:') + list.map(x => `${x.section}|${x.identity}`).join('\n');
+  if (!forceRebuild && structureKey === lastStructureKey && !batchMode) {
+    for (const it of list) patchRowDom(it);
+    return;
+  }
+  lastStructureKey = structureKey;
+
+  rowSelects.forEach(s => { if (s && s.destroy) s.destroy(); });
+  rowSelects.clear();
+
   const wrap = document.getElementById('listWrap');
   if (!list.length){
     wrap.innerHTML = '<div class="lx-empty">没有匹配的应用</div>';
@@ -273,7 +337,7 @@ function render(){
   for (const [sec, label] of sections){
     const sub = list.filter(x => x.section === sec);
     if (!sub.length) continue;
-    html += `<div class="tlp-sec-hdr"><span>${label}</span><span>${sub.length}</span></div>`;
+    html += `<div class="tlp-sec-hdr"><span>${label}</span><span>${sub.length} 项</span></div>`;
     for (const it of sub){
       const idEsc = encodeURIComponent(it.identity);
       const isSel = selected.has(it.identity);
@@ -282,17 +346,20 @@ function render(){
       const rowAttrs = batchMode
         ? `role="checkbox" aria-checked="${isSel}" tabindex="0" onkeydown="onRowKey(event,'${idEsc}')"`
         : '';
-      html += `<div class="tlp-row ${batchMode ? 'selectable' : ''} ${isSel ? 'selected' : ''}" ${rowAttrs} onclick="onRowClick(event,'${idEsc}')">`;
-      if (batchMode) html += `<input type="checkbox" ${isSel ? 'checked' : ''} aria-hidden="true" tabindex="-1" style="pointer-events:none">`;
-      html += `${ico}<div class="tlp-meta"><div class="tlp-name">${esc(it.title || it.identity)}</div><div class="tlp-sub">${esc(it.processKey || it.identity)}${it.windows > 1 ? ` · ${it.windows} 个窗口` : ''}</div></div>`;
+      html += `<div class="tlp-row ${batchMode ? 'selectable' : ''} ${isSel ? 'selected' : ''}" data-id="${esc(it.identity)}" ${rowAttrs} onclick="onRowClick(event,'${idEsc}')">`;
+      if (batchMode) html += `<span class="lx-choice" aria-hidden="true" style="padding:0;min-block-size:auto"><input type="checkbox" ${isSel ? 'checked' : ''} tabindex="-1" style="pointer-events:none"></span>`;
+      html += `${ico}<div class="tlp-meta"><div class="tlp-name">${esc(it.title || it.identity)}</div></div>`;
       if (!batchMode){
-        const segId = `row-seg-${idx++}`;
+        const hostId = `rsel-${idx++}`;
         html += `<div class="tlp-controls" onclick="event.stopPropagation()">
-          <div id="${segId}" class="tlp-mode-seg" data-id="${idEsc}" data-val="${it.iconOnly ? 'icon' : 'label'}">
-            <button data-segment="label">显示标签</button>
-            <button data-segment="icon">仅图标</button>
+          <div class="tlp-mode-col">
+            <span>显示方式</span>
+            <div id="${hostId}" class="tlp-mode-host" data-id="${idEsc}" data-val="${it.iconOnly ? 'icon' : 'label'}" data-title="${esc(it.title || it.identity)}"></div>
           </div>
-          <button type="button" class="lx-button ${it.stack === 'stack' ? 'lx-button--primary' : ''}" aria-pressed="${it.stack === 'stack'}" onclick="setRule('${idEsc}','stack',${it.stack !== 'stack'})">叠放</button>
+          <div class="tlp-stack-col">
+            <label class="lx-choice"><input type="checkbox" class="tlp-stack-chk" data-stack="${esc(it.stack)}" onchange="onStackToggle('${idEsc}')">叠放</label>
+            <span class="tlp-stack-sub">${stackSubText(it.stack)}</span>
+          </div>
         </div>`;
       }
       html += `</div>`;
@@ -300,15 +367,23 @@ function render(){
   }
   wrap.innerHTML = html;
 
-  if (!batchMode){
-    wrap.querySelectorAll('.tlp-mode-seg').forEach(el => {
-      const idEsc = el.dataset.id;
-      const seg = new lx.Segments(el, {
-        label: '显示方式',
-        value: el.dataset.val,
-        onChange: v => setRule(idEsc, 'icon', v === 'icon')
+  if (!batchMode) {
+    wrap.querySelectorAll('.tlp-stack-chk').forEach(chk => {
+      syncStackInput(chk, chk.dataset.stack || '');
+    });
+    wrap.querySelectorAll('.tlp-mode-host').forEach(host => {
+      const idEsc = host.dataset.id;
+      const id = decodeURIComponent(idEsc);
+      const sel = new lx.Select(host, {
+        label: `${host.dataset.title} 的显示方式`,
+        value: host.dataset.val,
+        options: [
+          { value: 'label', label: '显示标签' },
+          { value: 'icon', label: '仅图标' }
+        ],
+        onChange: v => onModeChange(idEsc, v)
       });
-      rowSegments.push(seg);
+      rowSelects.set(id, sel);
     });
   }
 }
@@ -318,21 +393,42 @@ function onRowClick(e, idEsc){
   if (!batchMode) return;
   const id = decodeURIComponent(idEsc);
   if (selected.has(id)) selected.delete(id); else selected.add(id);
-  render();
+  render(true);
 }
 function onRowKey(e, idEsc){
   if (e.key === ' ' || e.key === 'Enter') { e.preventDefault(); onRowClick(e, idEsc); }
 }
-function setRule(idEsc, field, val){ send({ cmd: 'setRule', identity: decodeURIComponent(idEsc), field, value: val }); }
-function batchApply(field, val){ if (selected.size) send({ cmd: 'batchSet', identities: Array.from(selected), field, value: val }); }
+function onModeChange(idEsc, val){
+  const id = decodeURIComponent(idEsc);
+  const iconOnly = (val === 'icon');
+  const it = state.items.find(x => x.identity === id);
+  if (it) {
+    it.iconOnly = iconOnly;
+    if (iconOnly && it.stack !== 'stack') it.stack = 'stack';
+    patchRowDom(it);
+  }
+  send({ cmd: 'setRule', identity: id, processKey: it ? (it.processKey || '') : '', field: 'icon', value: iconOnly });
+}
+function onStackToggle(idEsc){
+  const id = decodeURIComponent(idEsc);
+  const it = state.items.find(x => x.identity === id);
+  const nextStack = !(it && it.stack === 'stack');
+  if (it) {
+    it.stack = nextStack ? 'stack' : 'separate';
+    patchRowDom(it);
+  }
+  send({ cmd: 'setRule', identity: id, processKey: it ? (it.processKey || '') : '', field: 'stack', value: nextStack });
+}
+function batchApply(field, val){
+  if (!selected.size) return;
+  send({ cmd: 'batchSet', identities: Array.from(selected), field, value: val });
+}
 
-document.getElementById('batchBtn').onclick = () => { batchMode = !batchMode; selected.clear(); document.getElementById('batchConfirmBar').classList.remove('show'); render(); };
-document.getElementById('searchInput').oninput = () => { selected.clear(); render(); };
-document.getElementById('clearSearch').onclick = () => { document.getElementById('searchInput').value = ''; selected.clear(); render(); };
-document.getElementById('modeFilter').onchange = () => { selected.clear(); render(); };
-document.getElementById('stateFilter').onchange = () => { selected.clear(); render(); };
-document.getElementById('resetFilter').onclick = () => { document.getElementById('modeFilter').value = 'all'; document.getElementById('stateFilter').value = 'all'; selected.clear(); render(); };
-document.getElementById('selectAllBtn').onclick = () => { filteredItems().forEach(x => selected.add(x.identity)); render(); };
+document.getElementById('batchBtn').onclick = () => { batchMode = !batchMode; selected.clear(); document.getElementById('batchConfirmBar').classList.remove('show'); render(true); };
+document.getElementById('searchInput').oninput = () => { selected.clear(); render(true); };
+document.getElementById('clearSearch').onclick = () => { document.getElementById('searchInput').value = ''; selected.clear(); render(true); };
+document.getElementById('resetFilter').onclick = () => { modeFilterVal = 'all'; stateFilterVal = 'all'; modeFilterSel.setValue('all'); stateFilterSel.setValue('all'); selected.clear(); render(true); };
+document.getElementById('selectAllBtn').onclick = () => { filteredItems().forEach(x => selected.add(x.identity)); render(true); };
 document.getElementById('batchClearBtn').onclick = () => {
   if (!selected.size) return;
   const names = state.items.filter(x => selected.has(x.identity)).map(x => x.title || x.identity).slice(0, 3).join('、');
@@ -352,7 +448,7 @@ document.getElementById('cleanupOkBtn').onclick = () => send({ cmd: 'cleanupAndE
 
 if (window.chrome && window.chrome.webview) {
   window.chrome.webview.addEventListener('message', e => {
-    if (e.data && e.data.type === 'state') { state = e.data; render(); }
+    if (e.data && e.data.type === 'state') { state = e.data; render(false); }
   });
 }
 send({ cmd: 'ready' });

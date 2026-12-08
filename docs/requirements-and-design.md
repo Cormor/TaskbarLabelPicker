@@ -19,7 +19,7 @@ Windows 的任务栏全局合并设置不能表达「常用应用仅图标，其
 ## 轻量原生架构、数据与进程边界
 
 - **单文件免安装交付（< 1 MB）**：应用以单个免安装可执行文件 `TaskbarLabelPicker.exe`（Windows 11 x64，体积严格控制在 1 MB 以内）交付，直接运行无需安装向导或外部运行时包，不再携带 JVM/Compose 运行时与完整 Windhawk 发行版。
-- **自研轻量任务栏 Hook 引擎**：单文件内嵌轻量原生 C++ Hook DLL（基于 MinHook 与 Windows 原生 DbgHelp/WinHTTP 按需解析 `taskbar.dll` / `Taskbar.View.dll` 符号），首次解析后仅将所需符号偏移缓存到 `%USERPROFILE%\.lixing\TaskbarLabelPicker\symbols\`，不长期留存大体积 PDB；运行时自动释放到 `%LOCALAPPDATA%\Lixing\TaskbarLabelPicker\runtime\` 并注入 `explorer.exe`，监听 `TaskbarCreated` 在资源管理器重启后自动恢复。
+- **自研轻量任务栏 Hook 引擎**：单文件内嵌轻量原生 C++ Hook DLL（基于 MinHook 与 Windows 原生 DbgHelp/WinHTTP 按需解析 `taskbar.dll` / `Taskbar.View.dll` 符号），首次解析后仅将所需符号偏移缓存到 `%USERPROFILE%\.lixing\TaskbarLabelPicker\symbols\`，不长期留存大体积 PDB；运行时自动释放到 `%LOCALAPPDATA%\Lixing\TaskbarLabelPicker\runtime\` 并注入 `explorer.exe`，监听 `TaskbarCreated` 在资源管理器重启后自动恢复。当同一应用同时存在 `id:` 与 `path:` 规则时，Hook 与配置器统一遵循「命中开启即生效」原则：任意一项命中「仅图标」即隐藏标签，任意一项命中「叠放」即叠放；关闭时同步清理两类键的开启规则。
 - **按需加载 WebView2 界面与原生桥接**：主程序内置 Windows UI Automation 任务栏读取、规则/历史读写、系统托盘与中文菜单，不再启动独立 `TaskbarBridge.exe`。常驻托盘时不创建 WebView2；仅在打开主窗口时调用 Windows 11 系统自带的 WebView2 Runtime 渲染界面（复用砺行设计系统样式与全部交互）。
 - **数据兼容与移除**：规则 `rules.dat`、已应用确认 `applied.dat`、别名 `aliases.dat`、历史 `history/` 与主题 `theme.dat` 沿用 `%USERPROFILE%\.lixing\TaskbarLabelPicker`，与旧版无缝兼容。开机启动由主程序直接登记/清理当前可执行文件路径的 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`（带 `--tray` 参数，初始关闭）。退出配置器或移除单文件时，可经「设置 → 常规」关闭开机启动并清理运行态缓存；删除单文件即可完成移除，用户规则与历史默认保留。
 - 主窗口关闭回到托盘。支持 `--tray`（静默常驻托盘）与 `--open-without-activation`（打开主窗口但不抢占前台焦点）。运行验收核对单文件体积（< 1 MB）、真实启动与托盘常驻、任务栏列表与规则生效、以及不抢占用户桌面焦点。

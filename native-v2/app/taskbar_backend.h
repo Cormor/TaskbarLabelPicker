@@ -37,10 +37,12 @@ public:
 
 private:
     void LoadRules(std::unordered_set<std::wstring>& iconOnly,
+                   std::unordered_set<std::wstring>& showSet,
                    std::unordered_set<std::wstring>& stackSet,
                    std::unordered_set<std::wstring>& separateSet,
                    std::unordered_set<std::wstring>& autoStackSet) const;
     void SaveRules(const std::unordered_set<std::wstring>& iconOnly,
+                   const std::unordered_set<std::wstring>& showSet,
                    const std::unordered_set<std::wstring>& stackSet,
                    const std::unordered_set<std::wstring>& separateSet,
                    const std::unordered_set<std::wstring>& autoStackSet) const;
@@ -48,7 +50,7 @@ private:
     std::wstring ReadSmallFile(const std::wstring& path, const std::wstring& fallback) const;
     void WriteSmallFile(const std::wstring& path, const std::wstring& content) const;
 
-    void ApplyRuleChange(const std::wstring& identity, const std::wstring& field, bool value);
+    void ApplyRuleChange(const std::wstring& identity, const std::wstring& processKey, const std::wstring& field, bool value);
     void ClearIdentities(const std::vector<std::wstring>& identities);
 
     std::vector<TaskbarItem> EnumLiveItems() const;

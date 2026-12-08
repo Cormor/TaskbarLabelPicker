@@ -1,4 +1,5 @@
 #include <windows.h>
+#include <dwmapi.h>
 #include <shellapi.h>
 #include <shlwapi.h>
 
@@ -19,6 +20,7 @@ constexpr wchar_t kMutexName[] = L"Local\\Lixing.TaskbarLabelPicker.SingleInstan
 constexpr UINT WM_TRAYICON = WM_USER + 1;
 constexpr UINT WM_REFRESH_UI = WM_USER + 2;
 constexpr UINT WM_SHOW_MAIN = WM_USER + 3;
+constexpr UINT WM_STATE_READY = WM_USER + 4;
 constexpr UINT WM_EXIT_APP = WM_USER + 99;
 constexpr UINT ID_TRAY_OPEN = 1001;
 constexpr UINT ID_TRAY_EXIT = 1002;
@@ -49,10 +51,28 @@ std::wstring LoadEmbeddedHtml(HMODULE mod) {
     return html;
 }
 
+std::atomic<bool> g_refreshInFlight{false};
+
+void RequestAsyncStatePush() {
+    if (!g_wv || !g_backend || !g_hwnd) return;
+    if (g_refreshInFlight.exchange(true)) return;
+    HANDLE th = CreateThread(nullptr, 0, [](LPVOID) -> DWORD {
+        CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+        auto* json = new std::wstring(g_backend->BuildStateJson());
+        CoUninitialize();
+        g_refreshInFlight = false;
+        if (g_hwnd) {
+            PostMessageW(g_hwnd, WM_STATE_READY, 0, reinterpret_cast<LPARAM>(json));
+        } else {
+            delete json;
+        }
+        return 0;
+    }, nullptr, 0, nullptr);
+    if (th) CloseHandle(th);
+}
+
 void PushStateToWebView() {
-    if (!g_wv || !g_backend) return;
-    std::wstring json = g_backend->BuildStateJson();
-    g_wv->PostWebMessageAsJson(json.c_str());
+    RequestAsyncStatePush();
 }
 
 void ResizeWebView() {
@@ -85,8 +105,13 @@ public:
         LPWSTR json = nullptr;
         if (SUCCEEDED(args->get_WebMessageAsJson(&json)) && json) {
             if (g_backend) {
-                g_backend->HandleWebMessage(json, g_hwnd);
-                PushStateToWebView();
+                std::wstring msg(json);
+                g_backend->HandleWebMessage(msg, g_hwnd);
+                if (msg.find(L"\"ready\"") != std::wstring::npos ||
+                    msg.find(L"\"batchSet\"") != std::wstring::npos ||
+                    msg.find(L"\"clearItems\"") != std::wstring::npos) {
+                    PushStateToWebView();
+                }
             }
             CoTaskMemFree(json);
         }
@@ -272,6 +297,9 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             }
             return 0;
         }
+        case WM_MOVE:
+            if (g_wvController) g_wvController->NotifyParentWindowPositionChanged();
+            return 0;
         case WM_SIZE:
             ResizeWebView();
             return 0;
@@ -288,6 +316,14 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         case WM_REFRESH_UI:
             PushStateToWebView();
             return 0;
+        case WM_STATE_READY: {
+            auto* json = reinterpret_cast<std::wstring*>(lp);
+            if (json) {
+                if (g_wv) g_wv->PostWebMessageAsJson(json->c_str());
+                delete json;
+            }
+            return 0;
+        }
         case WM_CLOSE:
             ShowWindow(hwnd, SW_HIDE);
             return 0;
@@ -319,6 +355,24 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR cmdLine, int) {
 
     bool trayOnly = (cmdLine && wcsstr(cmdLine, L"--tray") != nullptr);
     bool noActivate = (cmdLine && wcsstr(cmdLine, L"--open-without-activation") != nullptr);
+    bool dumpState = (cmdLine && wcsstr(cmdLine, L"--dump-state") != nullptr);
+
+    if (dumpState) {
+        TaskbarBackend backend;
+        std::wstring json = backend.BuildStateJson();
+        std::wstring outPath = backend.GetRuntimeDir() + L"\\state-dump.json";
+        int u8len = WideCharToMultiByte(CP_UTF8, 0, json.data(), static_cast<int>(json.size()), nullptr, 0, nullptr, nullptr);
+        std::string u8(u8len, '\0');
+        WideCharToMultiByte(CP_UTF8, 0, json.data(), static_cast<int>(json.size()), u8.data(), u8len, nullptr, nullptr);
+        HANDLE hf = CreateFileW(outPath.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (hf != INVALID_HANDLE_VALUE) {
+            DWORD w = 0;
+            WriteFile(hf, u8.data(), static_cast<DWORD>(u8.size()), &w, nullptr);
+            CloseHandle(hf);
+        }
+        CoUninitialize();
+        return 0;
+    }
 
     HANDLE hMutex = CreateMutexW(nullptr, TRUE, kMutexName);
     if (GetLastError() == ERROR_ALREADY_EXISTS) {
@@ -365,6 +419,27 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR cmdLine, int) {
                              WS_OVERLAPPEDWINDOW,
                              initX, initY, initW, initH,
                              nullptr, nullptr, hInst, nullptr);
+
+    // Recompute exact physical size using the window's actual monitor DPI (not just primary system DPI)
+    UINT winDpi = GetDpiForWindow(g_hwnd);
+    if (winDpi && winDpi != sysDpi) {
+        int realW = MulDiv(820, static_cast<int>(winDpi), 96);
+        int realH = MulDiv(700, static_cast<int>(winDpi), 96);
+        HMONITOR mon = MonitorFromWindow(g_hwnd, MONITOR_DEFAULTTONEAREST);
+        MONITORINFO mi{sizeof(mi)};
+        if (GetMonitorInfoW(mon, &mi)) {
+            int mw = mi.rcWork.right - mi.rcWork.left;
+            int mh = mi.rcWork.bottom - mi.rcWork.top;
+            if (realW > mw) realW = mw;
+            if (realH > mh) realH = mh;
+            SetWindowPos(g_hwnd, nullptr,
+                         mi.rcWork.left + (mw - realW) / 2,
+                         mi.rcWork.top + (mh - realH) / 2,
+                         realW, realH, SWP_NOZORDER | SWP_NOACTIVATE);
+        }
+    }
+    BOOL darkTitle = TRUE;
+    DwmSetWindowAttribute(g_hwnd, 20 /*DWMWA_USE_IMMERSIVE_DARK_MODE*/, &darkTitle, sizeof(darkTitle));
 
     AddTrayIcon(g_hwnd);
     HANDLE hWatch = CreateThread(nullptr, 0, ProfileWatchThread, nullptr, 0, nullptr);

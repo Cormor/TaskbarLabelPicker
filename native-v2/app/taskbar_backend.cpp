@@ -8,8 +8,10 @@
 #include <wincrypt.h>
 
 #include <algorithm>
+#include <atomic>
 #include <fstream>
 #include <map>
+#include <mutex>
 #include <sstream>
 #include <unordered_map>
 
@@ -27,7 +29,9 @@ constexpr wchar_t kTrayProperty[] = L"Lixing.TaskbarLabelPicker.Active.1";
 constexpr wchar_t kSettingsMutex[] = L"Local\\Lixing.TaskbarLabelPicker.Settings";
 constexpr int kResHookDll = 101;
 
+std::mutex g_iconCacheMutex;
 std::unordered_map<std::wstring, std::wstring> g_iconCache;
+std::atomic<ULONGLONG> g_lastSelfWriteTick{0};
 
 std::string WideToUtf8(const std::wstring& s) {
     if (s.empty()) return {};
@@ -113,8 +117,11 @@ std::wstring HIconToBase64Png(HICON hIcon) {
 }
 
 std::wstring ExtractAppIconBase64(HWND hwnd, const std::wstring& exePath, const std::wstring& cacheKey) {
-    auto it = g_iconCache.find(cacheKey);
-    if (it != g_iconCache.end()) return it->second;
+    {
+        std::lock_guard<std::mutex> lk(g_iconCacheMutex);
+        auto it = g_iconCache.find(cacheKey);
+        if (it != g_iconCache.end()) return it->second;
+    }
 
     HICON hIcon = nullptr;
     bool owned = false;
@@ -135,7 +142,10 @@ std::wstring ExtractAppIconBase64(HWND hwnd, const std::wstring& exePath, const 
     }
     std::wstring b64 = HIconToBase64Png(hIcon);
     if (owned && hIcon) DestroyIcon(hIcon);
-    if (!b64.empty()) g_iconCache[cacheKey] = b64;
+    if (!b64.empty()) {
+        std::lock_guard<std::mutex> lk(g_iconCacheMutex);
+        g_iconCache[cacheKey] = b64;
+    }
     return b64;
 }
 
@@ -246,6 +256,14 @@ UINT CALLBACK TlpCabCallback(PVOID ctx, UINT notif, UINT_PTR p1, UINT_PTR) {
         auto* info = reinterpret_cast<FILE_IN_CABINET_INFO_W*>(p1);
         auto* dir = static_cast<const std::wstring*>(ctx);
         std::wstring dst = *dir + L"\\" + info->NameInCabinet;
+        // If target file (e.g. taskbar-hook.dll) is locked by explorer.exe, skip it instead of aborting the whole CAB extraction.
+        if (GetFileAttributesW(dst.c_str()) != INVALID_FILE_ATTRIBUTES) {
+            HANDLE test = CreateFileW(dst.c_str(), GENERIC_WRITE, 0, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+            if (test == INVALID_HANDLE_VALUE) {
+                return FILEOP_SKIP;
+            }
+            CloseHandle(test);
+        }
         wcscpy_s(info->FullTargetName, MAX_PATH, dst.c_str());
         return FILEOP_DOIT;
     }
@@ -370,6 +388,7 @@ void TaskbarBackend::UnloadHook() {
 
 // UTF-16LE '\0'-delimited rules.dat format matching TaskbarBridge.cs & taskbar-label-picker.wh.cpp
 void TaskbarBackend::LoadRules(std::unordered_set<std::wstring>& iconOnly,
+                               std::unordered_set<std::wstring>& showSet,
                                std::unordered_set<std::wstring>& stackSet,
                                std::unordered_set<std::wstring>& separateSet,
                                std::unordered_set<std::wstring>& autoStackSet) const {
@@ -390,7 +409,7 @@ void TaskbarBackend::LoadRules(std::unordered_set<std::wstring>& iconOnly,
                     if (entry.rfind(L"stack:", 0) == 0) stackSet.insert(ToLower(entry.substr(6)));
                     else if (entry.rfind(L"separate:", 0) == 0) separateSet.insert(ToLower(entry.substr(9)));
                     else if (entry.rfind(L"auto-stack:", 0) == 0) autoStackSet.insert(entry.substr(11));
-                    else if (entry.rfind(L"show:", 0) == 0) { /* explicit show */ }
+                    else if (entry.rfind(L"show:", 0) == 0) showSet.insert(ToLower(entry.substr(5)));
                     else iconOnly.insert(ToLower(entry));
                 }
                 start = i + 1;
@@ -402,6 +421,7 @@ void TaskbarBackend::LoadRules(std::unordered_set<std::wstring>& iconOnly,
 }
 
 void TaskbarBackend::SaveRules(const std::unordered_set<std::wstring>& iconOnly,
+                               const std::unordered_set<std::wstring>& showSet,
                                const std::unordered_set<std::wstring>& stackSet,
                                const std::unordered_set<std::wstring>& separateSet,
                                const std::unordered_set<std::wstring>& autoStackSet) const {
@@ -416,6 +436,7 @@ void TaskbarBackend::SaveRules(const std::unordered_set<std::wstring>& iconOnly,
         buf.push_back(L'\0');
     };
     for (const auto& s : iconOnly) push(s);
+    for (const auto& s : showSet) push(L"show:" + s);
     for (const auto& s : stackSet) push(L"stack:" + s);
     for (const auto& s : separateSet) push(L"separate:" + s);
     for (const auto& s : autoStackSet) push(L"auto-stack:" + s);
@@ -427,6 +448,7 @@ void TaskbarBackend::SaveRules(const std::unordered_set<std::wstring>& iconOnly,
             WriteFile(hf, buf.data(), static_cast<DWORD>(buf.size() * sizeof(wchar_t)), &written, nullptr);
         }
         CloseHandle(hf);
+        g_lastSelfWriteTick = GetTickCount64();
         MoveFileExW(tmp.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING);
     }
 
@@ -586,17 +608,86 @@ std::vector<TaskbarItem> TaskbarBackend::EnumLiveItems() const {
 }
 
 std::wstring TaskbarBackend::BuildStateJson() {
-    std::unordered_set<std::wstring> iconOnly, stackSet, separateSet, autoStackSet;
-    LoadRules(iconOnly, stackSet, separateSet, autoStackSet);
+    std::unordered_set<std::wstring> iconOnly, showSet, stackSet, separateSet, autoStackSet;
+    LoadRules(iconOnly, showSet, stackSet, separateSet, autoStackSet);
+
+    // Load aliases.dat (UTF-16LE '\0'-separated triplets: key, processKey, windowCount)
+    // Note: some entries may have empty strings; split preserving empty tokens!
+    std::unordered_map<std::wstring, std::pair<std::wstring, int>> aliases;
+    std::unordered_map<std::wstring, std::wstring> procToId;
+    {
+        std::ifstream af(profileDir_ + L"\\aliases.dat", std::ios::binary);
+        if (af.is_open()) {
+            std::string raw((std::istreambuf_iterator<char>(af)), std::istreambuf_iterator<char>());
+            size_t wc = raw.size() / sizeof(wchar_t);
+            const auto* wp = reinterpret_cast<const wchar_t*>(raw.data());
+            std::vector<std::wstring> toks;
+            size_t st = 0;
+            for (size_t i = 0; i < wc; ++i) {
+                if (wp[i] == L'\0') {
+                    toks.emplace_back(wp + st, i - st);
+                    st = i + 1;
+                }
+            }
+            for (size_t i = 0; i + 2 < toks.size(); i += 3) {
+                std::wstring k = ToLower(toks[i]);
+                std::wstring p = ToLower(toks[i + 1]);
+                int cnt = _wtoi(toks[i + 2].c_str());
+                if (!k.empty()) {
+                    aliases[k] = {toks[i + 1], cnt};
+                    if (k.rfind(L"id:", 0) == 0 && p.rfind(L"path:", 0) == 0) {
+                        // Prefer an id: that already has a rule in rules.dat, otherwise keep first
+                        if (!procToId.count(p) || iconOnly.count(k) || stackSet.count(k) || separateSet.count(k)) {
+                            procToId[p] = toks[i];
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    auto resolveRuleState = [&](TaskbarItem& it) {
+        std::wstring lowId = ToLower(it.identity);
+        // Reverse-map path:... to id:... using aliases.dat when EnumLiveItems only saw Window: 0x...
+        if (lowId.rfind(L"path:", 0) == 0) {
+            auto pit = procToId.find(lowId);
+            if (pit != procToId.end()) {
+                it.processKey = it.identity;
+                it.identity = pit->second;
+                lowId = ToLower(it.identity);
+            }
+        }
+        auto ait = aliases.find(lowId);
+        if (ait != aliases.end()) {
+            if (it.processKey.empty() || it.processKey.rfind(L"path:", 0) != 0) {
+                it.processKey = ait->second.first;
+            }
+            if (it.section == L"live" && ait->second.second > it.windows) {
+                it.windows = ait->second.second;
+            }
+        }
+        std::wstring lowProc = ToLower(it.processKey);
+        if (!lowProc.empty() && lowProc.rfind(L"path:", 0) != 0 && lowProc.rfind(L"id:", 0) != 0) {
+            if (lowProc.find(L":\\") != std::wstring::npos) lowProc = L"path:" + lowProc;
+        }
+        // Unified rule matching with mod/taskbar-label-picker.wh.cpp:
+        // if either id: or path: enables icon-only / stack, it takes effect.
+        it.iconOnly = (iconOnly.count(lowId) > 0) || (!lowProc.empty() && iconOnly.count(lowProc) > 0);
+        if (stackSet.count(lowId) > 0 || (!lowProc.empty() && stackSet.count(lowProc) > 0)) {
+            it.stack = L"stack";
+        } else if (separateSet.count(lowId) > 0 || (!lowProc.empty() && separateSet.count(lowProc) > 0)) {
+            it.stack = L"separate";
+        } else {
+            it.stack.clear();
+        }
+    };
 
     auto items = EnumLiveItems();
     std::unordered_set<std::wstring> seen;
     for (auto& it : items) {
-        std::wstring low = ToLower(it.identity);
-        seen.insert(low);
-        it.iconOnly = iconOnly.count(low) > 0;
-        if (stackSet.count(low) > 0) it.stack = L"stack";
-        else if (separateSet.count(low) > 0) it.stack = L"separate";
+        resolveRuleState(it);
+        seen.insert(ToLower(it.identity));
+        if (!it.processKey.empty()) seen.insert(ToLower(it.processKey));
     }
 
     // Load history/*.entry (5-field TSV: Base64(Title)\tBase64(Identity)\tBase64(ProcessKey)\tIconBase64\tLastSeenUnixMs)
@@ -633,9 +724,7 @@ std::wstring TaskbarBackend::BuildStateJson() {
                         he.item.processKey = Base64DecodeUtf8(parts[2]);
                         he.item.iconBase64 = Utf8ToWide(parts[3]);
                         he.item.windows = 0;
-                        he.item.iconOnly = iconOnly.count(low) > 0;
-                        if (stackSet.count(low) > 0) he.item.stack = L"stack";
-                        else if (separateSet.count(low) > 0) he.item.stack = L"separate";
+                        resolveRuleState(he.item);
                         he.lastSeen = _atoi64(parts[4].c_str());
                         histList.push_back(std::move(he));
                     }
@@ -697,63 +786,77 @@ std::wstring TaskbarBackend::BuildStateJson() {
     return ss.str();
 }
 
-void TaskbarBackend::ApplyRuleChange(const std::wstring& identity, const std::wstring& field, bool value) {
-    std::unordered_set<std::wstring> iconOnly, stackSet, separateSet, autoStackSet;
-    LoadRules(iconOnly, stackSet, separateSet, autoStackSet);
-    std::wstring low = ToLower(identity);
+void TaskbarBackend::ApplyRuleChange(const std::wstring& identity, const std::wstring& processKey, const std::wstring& field, bool value) {
+    std::unordered_set<std::wstring> iconOnly, showSet, stackSet, separateSet, autoStackSet;
+    LoadRules(iconOnly, showSet, stackSet, separateSet, autoStackSet);
+    std::wstring lowId = ToLower(identity);
+    std::wstring lowProc = ToLower(processKey);
+    if (!lowProc.empty() && lowProc.rfind(L"path:", 0) != 0 && lowProc.rfind(L"id:", 0) != 0) {
+        if (lowProc.find(L":\\") != std::wstring::npos) lowProc = L"path:" + lowProc;
+    }
 
     if (field == L"icon") {
         if (value) {
-            iconOnly.insert(low);
-            if (!stackSet.count(low)) {
-                stackSet.insert(low);
-                separateSet.erase(low);
-                autoStackSet.insert(low);
+            showSet.erase(lowId);
+            if (!lowProc.empty()) showSet.erase(lowProc);
+            iconOnly.insert(lowId);
+            if (!stackSet.count(lowId) && (lowProc.empty() || !stackSet.count(lowProc))) {
+                stackSet.insert(lowId);
+                separateSet.erase(lowId);
+                if (!lowProc.empty()) separateSet.erase(lowProc);
+                autoStackSet.insert(lowId);
             }
         } else {
-            iconOnly.erase(low);
-            if (autoStackSet.count(low)) {
-                stackSet.erase(low);
-                autoStackSet.erase(low);
+            iconOnly.erase(lowId);
+            if (!lowProc.empty()) iconOnly.erase(lowProc);
+            showSet.insert(lowId);
+            if (autoStackSet.count(lowId)) {
+                stackSet.erase(lowId);
+                autoStackSet.erase(lowId);
             }
         }
     } else if (field == L"stack") {
-        autoStackSet.erase(low);
+        autoStackSet.erase(lowId);
+        if (!lowProc.empty()) autoStackSet.erase(lowProc);
         if (value) {
-            stackSet.insert(low);
-            separateSet.erase(low);
+            stackSet.insert(lowId);
+            separateSet.erase(lowId);
+            if (!lowProc.empty()) separateSet.erase(lowProc);
         } else {
-            stackSet.erase(low);
-            separateSet.insert(low);
+            stackSet.erase(lowId);
+            if (!lowProc.empty()) stackSet.erase(lowProc);
+            separateSet.insert(lowId);
         }
     }
-    SaveRules(iconOnly, stackSet, separateSet, autoStackSet);
+    SaveRules(iconOnly, showSet, stackSet, separateSet, autoStackSet);
 }
 
 void TaskbarBackend::ClearIdentities(const std::vector<std::wstring>& identities) {
-    std::unordered_set<std::wstring> iconOnly, stackSet, separateSet, autoStackSet;
-    LoadRules(iconOnly, stackSet, separateSet, autoStackSet);
+    std::unordered_set<std::wstring> iconOnly, showSet, stackSet, separateSet, autoStackSet;
+    LoadRules(iconOnly, showSet, stackSet, separateSet, autoStackSet);
     for (const auto& id : identities) {
         std::wstring low = ToLower(id);
         iconOnly.erase(low);
+        showSet.erase(low);
         stackSet.erase(low);
         separateSet.erase(low);
         autoStackSet.erase(low);
     }
-    SaveRules(iconOnly, stackSet, separateSet, autoStackSet);
+    SaveRules(iconOnly, showSet, stackSet, separateSet, autoStackSet);
 }
 
 void TaskbarBackend::HandleWebMessage(const std::wstring& json, HWND mainWindow) {
     std::wstring cmd = ExtractJsonString(json, L"cmd");
     if (cmd == L"setRule") {
         ApplyRuleChange(ExtractJsonString(json, L"identity"),
+                        ExtractJsonString(json, L"processKey"),
                         ExtractJsonString(json, L"field"),
                         ExtractJsonBool(json, L"value"));
     } else if (cmd == L"batchSet") {
         auto ids = ExtractJsonStringArray(json, L"identities");
         std::wstring field = ExtractJsonString(json, L"field");
         bool val = ExtractJsonBool(json, L"value");
-        for (const auto& id : ids) ApplyRuleChange(id, field, val);
+        for (const auto& id : ids) ApplyRuleChange(id, L"", field, val);
     } else if (cmd == L"clearItems") {
         ClearIdentities(ExtractJsonStringArray(json, L"identities"));
     } else if (cmd == L"setTheme") {

@@ -158,12 +158,16 @@ Label LabelForKey(const Rules& rules, const std::wstring& key) {
 
 Label LabelForWindow(std::wstring_view appId, HWND window) {
     auto rules = std::atomic_load(&g_rules);
-    if (!appId.empty()) {
-        auto label = LabelForKey(*rules, L"id:" + std::wstring(appId));
-        if (label != Label::System) return label;
-    }
+    std::wstring idKey = appId.empty() ? std::wstring{} : (L"id:" + std::wstring(appId));
     auto path = WindowProcessPath(window);
-    return path.empty() ? Label::System : LabelForKey(*rules, L"path:" + path);
+    std::wstring pathKey = path.empty() ? std::wstring{} : (L"path:" + path);
+
+    // If either id: or path: explicitly enables icon-only, hide the label.
+    if (!idKey.empty() && ContainsRule(*rules, idKey)) return Label::Hide;
+    if (!pathKey.empty() && ContainsRule(*rules, pathKey)) return Label::Hide;
+    if (!idKey.empty() && ContainsRule(*rules, L"show:" + idKey)) return Label::Show;
+    if (!pathKey.empty() && ContainsRule(*rules, L"show:" + pathKey)) return Label::Show;
+    return Label::System;
 }
 
 enum class Grouping { System, Stack, Separate };
@@ -175,10 +179,12 @@ struct GroupIdentity {
 };
 
 Grouping GroupingFor(const Rules& rules, const GroupIdentity& group) {
+    // If either id: or path: explicitly enables stacking, stack the group.
     for (const auto& key : {&group.appKey, &group.processKey}) {
-        if (key->empty()) continue;
-        if (ContainsRule(rules, L"separate:" + *key)) return Grouping::Separate;
-        if (ContainsRule(rules, L"stack:" + *key)) return Grouping::Stack;
+        if (!key->empty() && ContainsRule(rules, L"stack:" + *key)) return Grouping::Stack;
+    }
+    for (const auto& key : {&group.appKey, &group.processKey}) {
+        if (!key->empty() && ContainsRule(rules, L"separate:" + *key)) return Grouping::Separate;
     }
     return Grouping::System;
 }
