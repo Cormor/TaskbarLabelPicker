@@ -277,10 +277,12 @@ TaskbarBackend::TaskbarBackend() {
     if (SUCCEEDED(SHGetFolderPathW(nullptr, CSIDL_PROFILE, nullptr, SHGFP_TYPE_CURRENT, profile))) {
         profileDir_ = std::wstring(profile) + L"\\.lixing\\TaskbarLabelPicker";
         SHCreateDirectoryExW(nullptr, profileDir_.c_str(), nullptr);
-        // Ensure rules.dat exists on fresh machines (empty 0-byte file = empty whitelist).
-        std::wstring rulesPath = profileDir_ + L"\\rules.dat";
-        HANDLE rf = CreateFileW(rulesPath.c_str(), GENERIC_WRITE, FILE_SHARE_READ, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
-        if (rf != INVALID_HANDLE_VALUE) CloseHandle(rf);
+        // Ensure rules.dat and profile.ready exist on fresh machines.
+        for (const wchar_t* initFile : {L"\\rules.dat", L"\\profile.ready"}) {
+            std::wstring p = profileDir_ + initFile;
+            HANDLE hf = CreateFileW(p.c_str(), GENERIC_WRITE, FILE_SHARE_READ, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
+            if (hf != INVALID_HANDLE_VALUE) CloseHandle(hf);
+        }
     }
     wchar_t localApp[MAX_PATH]{};
     if (SUCCEEDED(SHGetFolderPathW(nullptr, CSIDL_LOCAL_APPDATA, nullptr, SHGFP_TYPE_CURRENT, localApp))) {

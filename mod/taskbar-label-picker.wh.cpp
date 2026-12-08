@@ -1323,11 +1323,7 @@ DWORD WINAPI WatchRules(LPVOID) {
     const auto aliasesPath = directory + L"aliases.dat";
     GroupAliases publishedAliases;
     const auto directoryPath = directory.substr(0, directory.size() - 1);
-    const DWORD readyAttributes = GetFileAttributesW((directory + L"profile.ready").c_str());
-    if (readyAttributes == INVALID_FILE_ATTRIBUTES || (readyAttributes & FILE_ATTRIBUTE_DIRECTORY)) {
-        Wh_Log(L"Taskbar configuration is not initialized; run the installed launcher.");
-        return 0;
-    }
+    SHCreateDirectoryExW(nullptr, directoryPath.c_str(), nullptr);
     HANDLE settingsChanged = FindFirstChangeNotificationW(directoryPath.c_str(), FALSE,
         FILE_NOTIFY_CHANGE_FILE_NAME | FILE_NOTIFY_CHANGE_LAST_WRITE);
     if (settingsChanged == INVALID_HANDLE_VALUE) {
