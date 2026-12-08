@@ -757,6 +757,44 @@ std::vector<TaskbarItem> TaskbarBackend::EnumLiveItems() const {
     }
 
     uia->Release();
+
+    // Reliable Win32 EnumWindows fallback when UIA returns 0 taskbar buttons
+    // (e.g. after explorer restart or on 23H2 builds where UIA AutomationId format differs).
+    if (out.empty()) {
+        struct EnumCtx {
+            std::vector<TaskbarItem>* out;
+        } ctx{&out};
+        EnumWindows([](HWND hwnd, LPARAM lp) -> BOOL {
+            if (!IsWindowVisible(hwnd)) return TRUE;
+            LONG_PTR exStyle = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+            if ((exStyle & WS_EX_TOOLWINDOW) && !(exStyle & WS_EX_APPWINDOW)) return TRUE;
+            if (GetWindow(hwnd, GW_OWNER) != nullptr && !(exStyle & WS_EX_APPWINDOW)) return TRUE;
+            int tlen = GetWindowTextLengthW(hwnd);
+            if (tlen <= 0) return TRUE;
+            std::wstring title(tlen, L'\0');
+            GetWindowTextW(hwnd, title.data(), tlen + 1);
+            std::wstring procPath = GetProcessPathFromHwnd(hwnd);
+            if (procPath.empty()) return TRUE;
+            std::wstring identity = L"path:" + procPath;
+            std::wstring lowId = ToLower(identity);
+            auto* c = reinterpret_cast<EnumCtx*>(lp);
+            for (auto& existing : *c->out) {
+                if (ToLower(existing.identity) == lowId) {
+                    existing.windows++;
+                    return TRUE;
+                }
+            }
+            TaskbarItem item{};
+            item.section = L"live";
+            item.identity = identity;
+            item.title = title;
+            item.processKey = procPath;
+            item.iconBase64 = ExtractAppIconBase64(hwnd, procPath, lowId);
+            item.windows = 1;
+            c->out->push_back(std::move(item));
+            return TRUE;
+        }, reinterpret_cast<LPARAM>(&ctx));
+    }
     return out;
 }
 

@@ -359,8 +359,12 @@ HRESULT WINAPI GroupCanExpand_Hook(void* self, bool* canExpand) {
 
 HRESULT WINAPI GroupCanCollapse_Hook(void* self, bool* canCollapse) {
     HRESULT result = GroupCanCollapse_Original(self, canCollapse);
-    if (SUCCEEDED(result) && *canCollapse && GroupPolicyMatches(self, Grouping::Separate)) {
-        *canCollapse = false;
+    if (SUCCEEDED(result)) {
+        if (*canCollapse && GroupPolicyMatches(self, Grouping::Separate)) {
+            *canCollapse = false;
+        } else if (!*canCollapse && GroupPolicyMatches(self, Grouping::Stack)) {
+            *canCollapse = true;
+        }
     }
     return result;
 }
@@ -368,16 +372,24 @@ HRESULT WINAPI GroupCanCollapse_Hook(void* self, bool* canCollapse) {
 
 bool WINAPI ShouldIncludeGroupElement_Hook(void* layout, IUnknown* const* group) {
     bool native = ShouldIncludeGroupElement_Original(layout, group);
-    if (!native || g_unloading || !g_hasStackRules || !group || !*group ||
+    if (g_unloading || !g_hasStackRules || !group || !*group ||
         *reinterpret_cast<void**>(*group) != GroupViewModelDefaultVtable) {
         return native;
     }
-    bool collapsed = true;
-    if (SUCCEEDED(GroupIsCollapsed(*group, &collapsed)) && !collapsed &&
-        GroupingForNativeOperation(reinterpret_cast<void**>(*group) - 1) == Grouping::Separate) {
+    bool collapsed = false;
+    if (FAILED(GroupIsCollapsed(*group, &collapsed))) {
+        return native;
+    }
+    auto policy = GroupingForNativeOperation(reinterpret_cast<void**>(*group) - 1);
+    if (native && !collapsed && policy == Grouping::Separate) {
         // The system's Always mode still measures a single group button,
         // although the per-app policy expanded its existing window models.
         return false;
+    }
+    if (!native && collapsed && policy == Grouping::Stack) {
+        // The system's Never mode (especially on 23H2) skips the group element;
+        // force-include it when our per-app Stack policy collapsed this group.
+        return true;
     }
     return native;
 }
