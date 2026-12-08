@@ -69,6 +69,8 @@ std::mutex g_startLock;
 bool g_afterInit;
 bool g_taskbarReady;
 std::atomic<bool> g_taskbarAttempted;
+uintptr_t g_taskbarModuleBase = 0;
+uintptr_t g_taskbarModuleEnd = 0;
 
 // WindowsUdk.UI.Shell interfaces, declared up to the last used method. A WinRT
 // interface doesn't change once published, so a successful query by IID
@@ -1147,11 +1149,25 @@ bool TryReadPointerSafe(const BYTE* addr, IUnknown** outPtr) {
     __try {
         auto p = *reinterpret_cast<IUnknown* const*>(addr);
         if (!p) return false;
-        volatile void* vt = *reinterpret_cast<void* const*>(p);
-        if (!vt) return false;
+        uintptr_t vt = reinterpret_cast<uintptr_t>(*reinterpret_cast<void* const*>(p));
+        // Only accept COM objects whose vtable resides inside Taskbar.View.dll / ExplorerExtensions.dll!
+        // Prevents ever calling QueryInterface on non-COM data during adaptive offset scanning.
+        if (g_taskbarModuleBase != 0 && (vt < g_taskbarModuleBase || vt >= g_taskbarModuleEnd)) {
+            return false;
+        }
         *outPtr = p;
         return true;
     } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+
+bool TryQueryGroupInterfaceSafe(IUnknown* candidate, const winrt::guid& iid, void** outGroup) {
+    *outGroup = nullptr;
+    __try {
+        return SUCCEEDED(candidate->QueryInterface(iid, outGroup)) && *outGroup != nullptr;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        *outGroup = nullptr;
         return false;
     }
 }
@@ -1170,7 +1186,8 @@ TaskbarGroups GetNativeGroups(const FrameworkElement& frameRepeater) {
     // required by NotifyGroupVectorChanged. Do not shift `collection` via IInspectable.
     BYTE* collection = vectorAbi - 0x18;
 
-    // Adaptive scan across Windows 11 22H2/23H2/24H2/25H2 for both std::vector offset and GroupRecord stride.
+    // Adaptive scan across Windows 11 22H2/23H2/24H2/25H2 for std::vector offset and GroupRecord stride.
+    // Verified offsets: 25H2 = 0x98 (stride 0x28), 23H2 = 0x80 (stride 0x28).
     static std::atomic<size_t> s_cachedOffset{0};
     static std::atomic<size_t> s_cachedStride{0};
     auto tryExtract = [&](size_t off, size_t stride) -> TaskbarGroups {
@@ -1182,8 +1199,8 @@ TaskbarGroups GetNativeGroups(const FrameworkElement& frameRepeater) {
             IUnknown* candidate = nullptr;
             if (!TryReadPointerSafe(record, &candidate)) continue;
             winrt::com_ptr<IUnknown> group;
-            if (SUCCEEDED(candidate->QueryInterface(kGroupModelInterface, group.put_void())) &&
-                group && *reinterpret_cast<void**>(group.get()) == GroupViewModelDefaultVtable) {
+            if (TryQueryGroupInterfaceSafe(candidate, kGroupModelInterface, group.put_void()) &&
+                *reinterpret_cast<void**>(group.get()) == GroupViewModelDefaultVtable) {
                 result.groups.push_back(std::move(group));
             }
         }
@@ -1197,20 +1214,10 @@ TaskbarGroups GetNativeGroups(const FrameworkElement& frameRepeater) {
         if (hit.vector) return hit;
     }
 
-    static constexpr size_t strides[] = {0x28, 0x20, 0x30, 0x18, 0x38, 0x10};
-    // Probe known 25H2 offset first, then scan 0x10..0x180.
+    static constexpr size_t knownOffsets[] = {0x98, 0x80, 0x90, 0x88, 0xA0, 0x78, 0xA8, 0x70, 0xB0, 0xB8, 0xC0};
+    static constexpr size_t strides[] = {0x28, 0x20, 0x30, 0x18, 0x38};
     for (size_t stride : strides) {
-        auto hit = tryExtract(0x98, stride);
-        if (hit.vector) {
-            s_cachedOffset.store(0x98);
-            s_cachedStride.store(stride);
-            Wh_Log(L"Adaptive native group vector matched: off=0x98 stride=0x%zX groups=%zu", stride, hit.groups.size());
-            return hit;
-        }
-    }
-    for (size_t stride : strides) {
-        for (size_t off = 0x10; off <= 0x180; off += 8) {
-            if (off == 0x98) continue;
+        for (size_t off : knownOffsets) {
             auto hit = tryExtract(off, stride);
             if (hit.vector) {
                 s_cachedOffset.store(off);
@@ -1220,7 +1227,7 @@ TaskbarGroups GetNativeGroups(const FrameworkElement& frameRepeater) {
             }
         }
     }
-    Wh_Log(L"Adaptive native group vector not found (vectorDelta=0x%zX)", static_cast<size_t>(vectorAbi - collection));
+    Wh_Log(L"Adaptive native group vector not found");
     return {};
 }
 
@@ -1553,6 +1560,14 @@ bool PrepareTaskbar(HMODULE module, bool runHooksNow) {
     if (g_unloading) return false;
     if (module && !g_taskbarAttempted) {
         g_taskbarAttempted = true;
+        auto* dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(module);
+        if (dos && dos->e_magic == IMAGE_DOS_SIGNATURE) {
+            auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS*>(reinterpret_cast<const BYTE*>(module) + dos->e_lfanew);
+            if (nt && nt->Signature == IMAGE_NT_SIGNATURE) {
+                g_taskbarModuleBase = reinterpret_cast<uintptr_t>(module);
+                g_taskbarModuleEnd = g_taskbarModuleBase + nt->OptionalHeader.SizeOfImage;
+            }
+        }
         g_taskbarReady = ResolveTaskbarHostSymbols() && ResolveTaskbarSymbols(module) &&
             (!runHooksNow || Wh_ApplyHookOperations()) && HookHasLabelVtableSlots();
     }
