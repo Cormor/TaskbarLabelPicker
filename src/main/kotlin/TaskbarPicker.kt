@@ -1,20 +1,53 @@
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.unit.Constraints
+import com.lixing.components.LixingAccordion
+import com.lixing.components.LixingAccordionSection
+import com.lixing.components.LixingChip
+import com.lixing.components.LixingDesign
+import com.lixing.components.LixingDivider
+import com.lixing.components.LixingDrawer
+import com.lixing.components.LixingMotionRole
+import com.lixing.components.LixingSegments
+import com.lixing.components.LixingStatus
+import com.lixing.components.LixingSubmitBar
+import com.lixing.components.LixingSupportButton
+import com.lixing.components.LixingSupportDevelopment
+import com.lixing.components.LixingSwitch
+import com.lixing.components.LixingTabs
+import com.lixing.components.LixingText
+import com.lixing.components.LixingTextRole
+import com.lixing.components.LixingToggleButton
+import com.lixing.components.LocalKeyboardFocusVisible
+import com.lixing.components.Tone
+import com.lixing.components.lixingAnimateFloatAsState
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.border
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
+import androidx.compose.foundation.interaction.collectIsHoveredAsState
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.gestures.BringIntoViewSpec
 import androidx.compose.foundation.gestures.LocalBringIntoViewSpec
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.semantics.heading
-import androidx.compose.ui.semantics.LiveRegionMode
-import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.stateDescription
 import com.lixing.components.ChoiceOption
 import com.lixing.components.LixingSelect
@@ -36,8 +69,8 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollbarAdapter
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -48,22 +81,25 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.toComposeImageBitmap
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.compose.ui.state.ToggleableState
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.window.Window
 import androidx.compose.ui.window.WindowPosition
 import androidx.compose.ui.window.application
 import androidx.compose.ui.window.rememberWindowState
-import com.lixing.components.LixingCheckbox
 import com.lixing.components.LixingButton
 import com.lixing.components.ButtonVariant
 import com.lixing.components.LixingChoiceHost
@@ -87,8 +123,6 @@ import org.jetbrains.skia.Image as SkiaImage
 import java.io.File
 import java.util.Base64
 import java.time.Instant
-import java.time.ZoneId
-import java.time.format.DateTimeFormatter
 import java.util.Locale
 import java.util.LinkedHashMap
 import java.awt.EventQueue
@@ -112,6 +146,7 @@ import java.nio.channels.FileLock
 import java.nio.channels.OverlappingFileLockException
 import java.nio.file.Files
 import java.nio.file.Path
+import java.nio.file.StandardCopyOption
 import java.nio.file.StandardOpenOption
 import java.net.InetAddress
 import java.net.InetSocketAddress
@@ -151,12 +186,14 @@ private const val PICKER_WINDOW_TITLE = "任务栏标签"
 
 private enum class AppInstanceCommand(val wireValue: String) {
     OPEN("open"),
+    OPEN_WITHOUT_ACTIVATION("open-without-activation"),
     TRAY("tray"),
     QUIT("quit"),
 }
 
 private enum class PickerLaunchMode(val command: AppInstanceCommand?) {
     OPEN(AppInstanceCommand.OPEN),
+    OPEN_WITHOUT_ACTIVATION(AppInstanceCommand.OPEN_WITHOUT_ACTIVATION),
     TRAY(AppInstanceCommand.TRAY),
     QUIT(AppInstanceCommand.QUIT),
 }
@@ -392,7 +429,7 @@ private sealed interface AutostartRequest {
     data class Set(val enabled: Boolean) : AutostartRequest
 }
 
-private data class AutostartState(
+internal data class AutostartState(
     val value: Value,
     val detail: String? = null,
 ) {
@@ -416,7 +453,7 @@ private fun bringWindowToFront(title: String) {
     }
 }
 
-private data class TaskbarItem(
+internal data class TaskbarItem(
     val title: String,
     val identity: String,
     val processIdentity: String,
@@ -429,9 +466,9 @@ private data class TaskbarItem(
         rules[normalized(identity)] ?: rules[normalized(processIdentity)]
 }
 
-private data class SavedSetting(val key: String, val enabled: Boolean)
+internal data class SavedSetting(val key: String, val enabled: Boolean)
 
-private data class HistoryItem(
+internal data class HistoryItem(
     val title: String,
     val identity: String,
     val processIdentity: String,
@@ -441,7 +478,7 @@ private data class HistoryItem(
     val key: String get() = identity.ifBlank { processIdentity }
 }
 
-private data class Snapshot(
+internal data class Snapshot(
     val status: String = "loading",
     val appCount: Int? = null,
     val items: List<TaskbarItem> = emptyList(),
@@ -453,7 +490,7 @@ private data class Snapshot(
     val historyError: String? = null,
 )
 
-private data class Change(
+internal data class Change(
     val key: String,
     val processKey: String? = null,
     val canonicalStackKey: String? = null,
@@ -461,7 +498,7 @@ private data class Change(
     val stack: Boolean? = null,
 )
 
-private data class RuleWriteRequest(val changes: List<Change>, val batch: Boolean)
+internal data class RuleWriteRequest(val changes: List<Change>, val batch: Boolean)
 
 private data class BridgeSnapshot(
     val status: String,
@@ -567,15 +604,6 @@ private class TaskbarIconCache(private val maximumBytes: Long = 12L * 1024L * 10
     }
 }
 
-private val historyTimeFormatter = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss", Locale.ROOT)
-
-private fun formatHistoryTime(lastSeenUnixMilliseconds: Long): String =
-    runCatching {
-        Instant.ofEpochMilli(lastSeenUnixMilliseconds)
-            .atZone(ZoneId.systemDefault())
-            .format(historyTimeFormatter)
-    }.getOrDefault("时间未知")
-
 private object TrayImages {
     private val logo: BufferedImage by lazy {
         PickerIcon::class.java.getResourceAsStream("/icons/taskbar-label-picker.png")
@@ -648,6 +676,27 @@ private object TaskbarProfile {
     val isReady: Boolean get() = Files.isRegularFile(directory.resolve("profile.ready"))
 }
 
+internal enum class PickerTheme(val label: String, val dark: Boolean?) {
+    SYSTEM("跟随系统", null), DARK("深色", true), LIGHT("浅色", false);
+
+    companion object {
+        fun read(preference: Path): PickerTheme {
+            val saved = runCatching { Files.readString(preference).trim() }.getOrNull()
+            return entries.firstOrNull { it.name == saved } ?: SYSTEM
+        }
+    }
+}
+
+internal fun savePickerPreference(preference: Path, value: String) {
+    val temporary = Files.createTempFile(preference.parent, "picker-preference-", ".tmp")
+    try {
+        Files.writeString(temporary, value)
+        Files.move(temporary, preference, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+    } finally {
+        Files.deleteIfExists(temporary)
+    }
+}
+
 private object TaskbarDiagnostics {
     private val path = TaskbarProfile.directory.resolve("diagnostics.log")
 
@@ -679,7 +728,7 @@ private fun onAwtEventThread(action: () -> Unit) {
     else EventQueue.invokeAndWait { action() }
 }
 
-@androidx.compose.runtime.Composable
+@Composable
 private fun TaskbarTray(
     bridge: TaskbarBridge,
     presentation: TrayPresentation,
@@ -1093,6 +1142,7 @@ fun main(args: Array<String>) {
     val mode = when {
         args.any { it.equals("--quit", ignoreCase = true) } -> PickerLaunchMode.QUIT
         args.any { it.equals("--tray", ignoreCase = true) } -> PickerLaunchMode.TRAY
+        "--open-without-activation" in args -> PickerLaunchMode.OPEN_WITHOUT_ACTIVATION
         else -> PickerLaunchMode.OPEN
     }
     if (!TaskbarProfile.isReady) {
@@ -1110,7 +1160,8 @@ fun main(args: Array<String>) {
             val installation = OfficialInstallation.detectCurrent()
             application {
                 TaskbarPickerApplication(
-                    initialVisible = mode == PickerLaunchMode.OPEN,
+                    initialVisible = mode != PickerLaunchMode.TRAY,
+                    openWithoutActivation = mode == PickerLaunchMode.OPEN_WITHOUT_ACTIVATION,
                     installation = installation,
                     commands = commands,
                     onExit = { exitApplication() },
@@ -1125,9 +1176,10 @@ fun main(args: Array<String>) {
     }
 }
 
-@androidx.compose.runtime.Composable
+@Composable
 private fun TaskbarPickerApplication(
     initialVisible: Boolean,
+    openWithoutActivation: Boolean,
     installation: OfficialInstallation?,
     commands: Channel<AppInstanceCommand>,
     onExit: () -> Unit,
@@ -1155,10 +1207,12 @@ private fun TaskbarPickerApplication(
     var trayMenuError by remember { mutableStateOf<String?>(null) }
     var eventError by remember { mutableStateOf<String?>(null) }
     var windowVisible by remember { mutableStateOf(initialVisible) }
-    var settingsVisible by remember { mutableStateOf(false) }
-    var helpVisible by remember { mutableStateOf(false) }
-    var supportVisible by remember { mutableStateOf(false) }
-    var updateVisible by remember { mutableStateOf(false) }
+    var passiveWindow by remember { mutableStateOf(openWithoutActivation) }
+    val themePreference = remember { TaskbarProfile.directory.resolve("theme.dat") }
+    var theme by remember { mutableStateOf(PickerTheme.read(themePreference)) }
+    var savingTheme by remember { mutableStateOf(false) }
+    var themeError by remember { mutableStateOf<String?>(null) }
+    val preferenceScope = rememberCoroutineScope()
     val createUpdater = remember(installation) { if (installation != null) packagedUpdaterFactory() else null }
     var updater by remember(createUpdater) { mutableStateOf<LixingUpdater?>(null) }
     var lastUpdateCheck by remember(createUpdater) { mutableStateOf(JsonObject(emptyMap())) }
@@ -1169,6 +1223,7 @@ private fun TaskbarPickerApplication(
     val updateScope = rememberCoroutineScope()
     val updatePreference = remember { TaskbarProfile.directory.resolve("auto-update.dat") }
     var automaticUpdate by remember { mutableStateOf(runCatching { Files.readString(updatePreference) == "1" }.getOrDefault(false)) }
+    var savingAutomaticUpdate by remember { mutableStateOf(false) }
     var updateBusy by remember { mutableStateOf(false) }
     var updateError by remember { mutableStateOf<String?>(null) }
     var automaticAttempt by remember { mutableStateOf<String?>(null) }
@@ -1497,10 +1552,12 @@ private fun TaskbarPickerApplication(
                         is BridgeSignal.Failed -> eventError = signal.message
                     }
                     is PickerAction.InstanceCommandReceived -> when (action.command) {
-                        AppInstanceCommand.OPEN -> {
+                        AppInstanceCommand.OPEN, AppInstanceCommand.OPEN_WITHOUT_ACTIVATION -> {
                             val wasVisible = windowVisible
+                            val activate = action.command == AppInstanceCommand.OPEN
+                            if (!wasVisible) passiveWindow = !activate
                             windowVisible = true
-                            bringWindowToFront(PICKER_WINDOW_TITLE)
+                            if (activate) bringWindowToFront(PICKER_WINDOW_TITLE)
                             if (wasVisible && installation != null) autostartRequests.trySend(AutostartRequest.Read)
                             refreshSafely(includeItems = true, forceHistory = true)
                         }
@@ -1554,30 +1611,31 @@ private fun TaskbarPickerApplication(
     val workArea = remember { GraphicsEnvironment.getLocalGraphicsEnvironment().maximumWindowBounds }
     val pickerWindowState = rememberWindowState(
         position = WindowPosition.Aligned(Alignment.Center),
-        width = minOf(760, workArea.width).dp,
-        height = minOf(690, workArea.height).dp,
+        width = minOf(820, workArea.width).dp,
+        height = minOf(700, workArea.height).dp,
     )
     val logo = if (windowVisible) remember { PickerIcon.load() } else null
+    // Apply the AWT no-activation policy before the first native show.
+    var windowReady by remember(windowVisible) { mutableStateOf(!passiveWindow) }
     if (logo != null) Window(
-        onCloseRequest = {
-            windowVisible = false
-            settingsVisible = false
-            helpVisible = false
-            supportVisible = false
-            updateVisible = false
-        },
+        onCloseRequest = { windowVisible = false; passiveWindow = false },
         title = PICKER_WINDOW_TITLE,
         icon = androidx.compose.ui.graphics.painter.BitmapPainter(logo),
         state = pickerWindowState,
+        visible = windowReady,
     ) {
         DisposableEffect(window) {
             val frame = window
-            frame.minimumSize = Dimension(minOf(560, workArea.width), minOf(500, workArea.height))
+            frame.minimumSize = Dimension(560, 500)
             fun activate() {
-                if (frame.isShowing) {
+                if (!passiveWindow && frame.isShowing) {
                     frame.toFront()
                     frame.requestFocus()
                 }
+            }
+            if (passiveWindow) {
+                frame.isAutoRequestFocus = false
+                windowReady = true
             }
             val onOpened = object : WindowAdapter() {
                 override fun windowOpened(event: WindowEvent) = activate()
@@ -1586,92 +1644,154 @@ private fun TaskbarPickerApplication(
             EventQueue.invokeLater { activate() }
             onDispose { frame.removeWindowListener(onOpened) }
         }
-        LixingTheme {
-            LixingChoiceHost {
-                Picker(
-                    snapshot = snapshot,
-                    error = displayMessage,
-                    listReadFailed = scanReadError != null,
-                    busy = changing || cleanupChanging,
-                    feedback = cleanupFeedback ?: batchFeedback,
-                    onOpenSettings = { settingsVisible = true },
-                    onOpenSupport = {
-                        if (supportVisible) bringWindowToFront("支持开发")
-                        else supportVisible = true
+        PickerScene(
+            snapshot = snapshot,
+            theme = theme,
+            error = displayMessage,
+            listReadFailed = scanReadError != null,
+            busy = changing || cleanupChanging,
+            feedback = cleanupFeedback ?: batchFeedback,
+            onRetry = if (readError != null || snapshot.historyError != null) {
+                { signals.trySend(BridgeSignal.ReadRetry(includeItems = true, forceHistory = true)) }
+            } else null,
+            onRemoveApps = { identities ->
+                if (!changing && !cleanupChanging && identities.isNotEmpty()) {
+                    cleanupChanging = true
+                    cleanupError = null
+                    cleanupFeedback = null
+                    writeError = null
+                    batchFeedback = null
+                    if (cleanupRequests.trySend(identities).isFailure) {
+                        cleanupChanging = false
+                        cleanupError = "清理请求未提交，请重试"
+                    }
+                }
+            },
+            onWrite = ::submitRules,
+            settings = {
+                TaskbarSettings(
+                    autostartState = autostartState,
+                    autostartChanging = autostartChanging,
+                    onRetryAutostart = if (installation != null) {
+                        { autostartRequests.trySend(AutostartRequest.Read) }
+                    } else null,
+                    onAutostartChange = { enabled ->
+                        autostartChanging = true
+                        if (autostartRequests.trySend(AutostartRequest.Set(enabled)).isFailure) {
+                            autostartChanging = false
+                        }
                     },
-                    onRemoveApps = { identities ->
-                        if (!changing && !cleanupChanging && identities.isNotEmpty()) {
-                            cleanupChanging = true
-                            cleanupError = null
-                            cleanupFeedback = null
-                            writeError = null
-                            batchFeedback = null
-                            if (cleanupRequests.trySend(identities).isFailure) {
-                                cleanupChanging = false
-                                cleanupError = "清理请求未提交，请重试"
+                    autoNewEnabled = snapshot.autoNewEnabled,
+                    autoNewChanging = autoNewChanging,
+                    autoNewError = userFacingStatus(autoNewError),
+                    onAutoNewChange = { enabled ->
+                        autoNewChanging = true
+                        if (autoNewChanges.trySend(enabled).isFailure) autoNewChanging = false
+                    },
+                    theme = theme,
+                    savingTheme = savingTheme,
+                    themeError = themeError,
+                    onThemeChange = { requested ->
+                        if (!savingTheme && requested != theme) {
+                            savingTheme = true
+                            themeError = null
+                            preferenceScope.launch {
+                                try {
+                                    withContext(Dispatchers.IO) { savePickerPreference(themePreference, requested.name) }
+                                    theme = requested
+                                } catch (cancelled: CancellationException) {
+                                    throw cancelled
+                                } catch (failure: Exception) {
+                                    themeError = "主题未保存，请重试。"
+                                    TaskbarDiagnostics.record("Could not save theme: ${failure.message}")
+                                } finally {
+                                    savingTheme = false
+                                }
                             }
                         }
                     },
-                    onWrite = ::submitRules,
+                    updateAvailable = updateVersion != null,
+                    updates = {
+                        TaskbarUpdates(
+                            available = createUpdater != null,
+                            state = updateState,
+                            automatic = automaticUpdate,
+                            busy = updateBusy || savingAutomaticUpdate,
+                            failure = updateError,
+                            onSetAutomatic = { requested ->
+                                savingAutomaticUpdate = true
+                                updateScope.launch {
+                                    try {
+                                        withContext(Dispatchers.IO) {
+                                            savePickerPreference(updatePreference, if (requested) "1" else "0")
+                                        }
+                                        automaticUpdate = requested
+                                        updateError = null
+                                    } catch (cancelled: CancellationException) {
+                                        throw cancelled
+                                    } catch (failure: Exception) {
+                                        updateError = failure.message ?: "自动更新设置未保存"
+                                    } finally {
+                                        savingAutomaticUpdate = false
+                                    }
+                                }
+                            },
+                            onAction = { action ->
+                                updateScope.launch {
+                                    if (action == UpdateAction.DOWNLOAD_AND_INSTALL) {
+                                        if (update("download")) update("install")
+                                    } else {
+                                        update(action.command)
+                                    }
+                                }
+                            },
+                        )
+                    },
                 )
+            },
+        )
+    }
+}
+
+private enum class PickerDrawer { SETTINGS, SUPPORT }
+
+@Composable
+internal fun PickerScene(
+    snapshot: Snapshot,
+    theme: PickerTheme = PickerTheme.SYSTEM,
+    error: String? = null,
+    listReadFailed: Boolean = false,
+    busy: Boolean = false,
+    feedback: String? = null,
+    onRetry: (() -> Unit)? = null,
+    onRemoveApps: (List<String>) -> Unit,
+    onWrite: (RuleWriteRequest) -> Unit,
+    settings: @Composable () -> Unit,
+) {
+    LixingTheme(dark = theme.dark) {
+        LixingChoiceHost {
+            var drawer by remember { mutableStateOf<PickerDrawer?>(null) }
+            val settingsFocus = remember { FocusRequester() }
+            val supportFocus = remember { FocusRequester() }
+            Picker(
+                snapshot, error, listReadFailed, busy, feedback, onRetry,
+                onOpenSettings = { drawer = PickerDrawer.SETTINGS },
+                onOpenSupport = { drawer = PickerDrawer.SUPPORT },
+                settingsFocus = settingsFocus,
+                supportFocus = supportFocus,
+                onRemoveApps = onRemoveApps,
+                onWrite = onWrite,
+            )
+            LixingDrawer(drawer == PickerDrawer.SETTINGS, { drawer = null }, "设置",
+                Modifier.width(400.dp), returnFocus = settingsFocus) {
+                LixingChoiceHost { settings() }
+            }
+            LixingDrawer(drawer == PickerDrawer.SUPPORT, { drawer = null }, "支持开发",
+                Modifier.width(400.dp), returnFocus = supportFocus) {
+                LixingSupportDevelopment()
             }
         }
     }
-
-    if (logo != null && settingsVisible) TaskbarSettingsWindow(
-        logo = logo,
-        autostartState = autostartState,
-        autostartChanging = autostartChanging,
-        onRetryAutostart = if (installation != null) {
-            { autostartRequests.trySend(AutostartRequest.Read) }
-        } else null,
-        onAutostartChange = { enabled ->
-            autostartChanging = true
-            if (autostartRequests.trySend(AutostartRequest.Set(enabled)).isFailure) autostartChanging = false
-        },
-        autoNewEnabled = snapshot.autoNewEnabled,
-        autoNewChanging = autoNewChanging,
-        autoNewError = userFacingStatus(autoNewError),
-        onAutoNewChange = { enabled ->
-            autoNewChanging = true
-            if (autoNewChanges.trySend(enabled).isFailure) autoNewChanging = false
-        },
-        onOpenHelp = { helpVisible = true },
-        updateLabel = if (updateVersion != null) "有更新" else "版本与更新",
-        onOpenUpdate = if (createUpdater != null) { { updateVisible = true } } else null,
-        onClose = { settingsVisible = false },
-    )
-
-    TaskbarHelpWindow(
-        visible = helpVisible && windowVisible,
-        onClose = { helpVisible = false },
-    )
-    if (logo != null && supportVisible) {
-        SupportDevelopmentWindow(visible = true, logo = logo, onClose = { supportVisible = false })
-    }
-    if (logo != null && createUpdater != null) TaskbarUpdateWindow(
-        visible = updateVisible && windowVisible,
-        logo = logo,
-        state = updateState,
-        automatic = automaticUpdate,
-        busy = updateBusy,
-        failure = updateError,
-        onSetAutomatic = { requested ->
-            updateScope.launch {
-                try {
-                    withContext(Dispatchers.IO) { saveAutoUpdate(updatePreference, requested) }
-                    automaticUpdate = requested
-                    updateError = null
-                } catch (cancelled: CancellationException) {
-                    throw cancelled
-                } catch (failure: Exception) {
-                    updateError = failure.message ?: "自动更新设置未保存"
-                }
-            }
-        },
-        onAction = { action -> updateScope.launch { update(action) } },
-        onClose = { updateVisible = false },
-    )
 }
 
 private enum class AppSection(val label: String) {
@@ -1680,28 +1800,38 @@ private enum class AppSection(val label: String) {
     SAVED("其他已保存"),
 }
 
-private enum class CheckedFilter(val label: String) {
+private enum class DisplayFilter(val label: String) {
+    ALL("全部显示方式"),
+    LABEL("显示标签"),
+    ICON("仅图标");
+
+    fun matches(row: PickerRow) = this == ALL || row.iconChecked == (this == ICON)
+}
+
+private enum class AppStatusFilter(val label: String, val section: AppSection? = null) {
     ALL("全部状态"),
-    ANY("已勾选任一项"),
-    NONE("无已勾选项"),
-    ICON("已勾选仅图标"),
-    STACK("已勾选叠放");
+    ACTIVE(AppSection.ACTIVE.label, AppSection.ACTIVE),
+    HISTORY(AppSection.HISTORY.label, AppSection.HISTORY),
+    SAVED(AppSection.SAVED.label, AppSection.SAVED),
+    CHECKED("已开启仅图标或叠放"),
+    UNCHECKED("未开启仅图标或叠放"),
+    STACKED("已叠放");
 
     fun matches(row: PickerRow): Boolean = when (this) {
         ALL -> true
-        ANY -> row.iconChecked || row.stackChecked == true
-        NONE -> !row.iconChecked && row.stackChecked != true
-        ICON -> row.iconChecked
-        STACK -> row.stackChecked == true
+        CHECKED -> row.iconChecked || row.stackChecked == true
+        UNCHECKED -> !row.iconChecked && row.stackChecked != true
+        STACKED -> row.stackChecked == true
+        else -> row.section == section
     }
 }
 
 private enum class BatchAction(val label: String) {
     ICON("设为仅图标"),
-    NAME("显示名称"),
+    NAME("设为显示标签"),
     STACK("叠放窗口"),
     SEPARATE("分开窗口"),
-    CLEANUP("清理应用记录");
+    CLEANUP("清理历史和规则");
 
     fun change(row: PickerRow): Change = when (this) {
         ICON -> row.iconChange(true)
@@ -1712,14 +1842,17 @@ private enum class BatchAction(val label: String) {
     }
 }
 
-private const val ALL_APP_SECTIONS = "all"
+private val displayOptions = DisplayFilter.entries.filter { it != DisplayFilter.ALL }
+    .map { ChoiceOption(it.name, it.label) }
+private val displayFilterOptions = DisplayFilter.entries.map { ChoiceOption(it.name, it.label) }
+private val appStatusOptions = AppStatusFilter.entries.map { ChoiceOption(it.name, it.label) }
+private val batchOptions = BatchAction.entries.map { ChoiceOption(it.name, it.label) }
 
 private data class PickerRow(
     val section: AppSection,
     val key: String,
     val uiKey: String,
     val title: String,
-    val detail: String,
     val iconData: String,
     val processKey: String?,
     val iconRule: SavedSetting?,
@@ -1752,38 +1885,83 @@ private fun usesProcessRule(key: String, processKey: String, vararg rules: Saved
 
 private fun pickerRows(apps: List<AppRow>, history: List<HistoryAppRow>, saved: List<ClosedAppRow>) = buildList {
     apps.forEach { app ->
-        val detail = listOfNotNull(
-            app.windowCount?.let { "$it 个窗口" },
-            ruleLabel(app.key).takeIf(String::isNotBlank),
-            "同程序".takeIf { usesProcessRule(app.key, app.processIdentity, app.iconRule, app.stackRule) },
-        ).joinToString(" · ").ifBlank { "无法识别应用" }
         add(PickerRow(
-            AppSection.ACTIVE, app.key, app.uiKey, app.title, detail, app.icon,
+            AppSection.ACTIVE, app.key, app.uiKey, app.title, app.icon,
             app.processIdentity, app.iconRule, app.stackRule, app.effectiveStack,
         ))
     }
     history.forEach { app ->
-        val detail = listOfNotNull(
-            "上次打开 ${formatHistoryTime(app.lastSeenUnixMilliseconds)}",
-            ruleLabel(app.key).takeIf(String::isNotBlank),
-            "同程序".takeIf { usesProcessRule(app.key, app.processIdentity, app.iconRule, app.stackRule) },
-        ).joinToString(" · ")
         add(PickerRow(
-            AppSection.HISTORY, app.key, app.key, app.title, detail, app.icon,
+            AppSection.HISTORY, app.key, app.key, app.title, app.icon,
             app.processIdentity, app.iconRule, app.stackRule,
         ))
     }
     saved.forEach { app ->
         add(PickerRow(
             AppSection.SAVED, app.key, app.key, ruleLabel(app.key).ifBlank { app.key },
-            "已保存规则", "", null, app.iconRule, app.stackRule,
+            "", null, app.iconRule, app.stackRule,
         ))
     }
 }
 
-@androidx.compose.runtime.Composable
+private fun appLocations(rows: List<PickerRow>): Map<String, String> = buildMap {
+    for (group in rows.groupBy { normalized(it.title) }.values) {
+        if (group.size < 2) continue
+        val paths = group.associate { row ->
+            val path = listOfNotNull(row.key, row.processKey).firstOrNull { it.startsWith("path:", true) }
+                ?.substringAfter(':')?.replace('/', '\\')
+            row.listKey to path
+        }
+        for (row in group) {
+            val alternatives = paths.filterKeys { it != row.listKey }.values.filterNotNull()
+            val path = paths[row.listKey]
+            val directory = path?.substringBeforeLast('\\', "")
+            val parts = directory.orEmpty().split('\\').filter(String::isNotBlank)
+            val location = (1..parts.size).asSequence().map { size -> parts.takeLast(size).joinToString("\\") }
+                .firstOrNull { suffix ->
+                    alternatives.none { other ->
+                        val parent = other.substringBeforeLast('\\', "")
+                        parent.equals(suffix, true) || parent.endsWith("\\$suffix", true)
+                    }
+                }
+                ?: path?.takeUnless { candidate -> alternatives.any { it.equals(candidate, true) } }
+                ?: row.key.substringAfter(':').takeIf(String::isNotBlank)
+            if (location != null) put(row.listKey, location)
+        }
+    }
+}
+
+@Composable
+private fun AppName(title: String, location: String?, modifier: Modifier = Modifier) {
+    val measurer = rememberTextMeasurer()
+    val density = LocalDensity.current
+    val colors = LixingTheme.colors
+    BoxWithConstraints(modifier) {
+        val line = Constraints(maxWidth = with(density) { maxWidth.roundToPx() })
+        // LixingText owns the role styling. Fit its one-line input to the currently allocated width.
+        fun fit(value: String, token: String): String {
+            val plain = value.replace('\n', ' ').replace('\r', ' ')
+            val layout = measurer.measure(
+                plain,
+                TextStyle(fontSize = LixingDesign.textSize(token), fontFamily = FontFamily.SansSerif),
+                overflow = TextOverflow.Ellipsis,
+                softWrap = false,
+                maxLines = 1,
+                constraints = line,
+            )
+            return if (layout.isLineEllipsized(0)) plain.take(layout.getLineEnd(0, visibleEnd = true)) + "…" else plain
+        }
+        Column(Modifier.semantics(mergeDescendants = true) { contentDescription = title }) {
+            LixingText(fit(title, "md"), LixingTextRole.Body)
+            if (location != null) LixingText(fit(location, "sm"), LixingTextRole.Caption, color = colors.textMuted)
+        }
+    }
+}
+
+@Composable
 private fun AppSettingsRow(
     row: PickerRow,
+    location: String?,
     iconCache: TaskbarIconCache,
     selecting: Boolean,
     selected: Boolean,
@@ -1798,68 +1976,69 @@ private fun AppSettingsRow(
         false -> ToggleableState.Off
         null -> ToggleableState.Indeterminate
     }
-    val iconDetail = when {
-        row.iconChecked -> "已设置"
-        row.iconRule != null -> "显示名称"
-        else -> "默认显示名称"
-    }
     val stackDetail = when {
         row.stackRule?.enabled == true -> "已设置叠放"
         row.stackRule != null -> "已设置分开"
-        row.effectiveStack == true -> "系统 · 当前叠放"
-        row.effectiveStack == false -> "系统 · 当前分开"
-        else -> "系统 · 当前未知"
+        row.effectiveStack == true -> "跟随系统，当前叠放"
+        row.effectiveStack == false -> "跟随系统，当前分开"
+        else -> "跟随系统，当前未知"
     }
+    val display = if (row.iconChecked) DisplayFilter.ICON else DisplayFilter.LABEL
+    val canSelect = selecting && row.selectable
+    val selectionInteraction = remember { MutableInteractionSource() }
+    val hovered by selectionInteraction.collectIsHoveredAsState()
+    val pressed by selectionInteraction.collectIsPressedAsState()
+    val focused by selectionInteraction.collectIsFocusedAsState()
+    val background = when {
+        canSelect && !busy && pressed -> colors["controlPressed"]
+        canSelect && !busy && hovered -> colors["controlHover"]
+        selected -> colors.surfaceRaised
+        else -> colors.surface
+    }
+    val selectionTarget = if (canSelect) Modifier
+        .semantics { contentDescription = "选择 ${row.title}" }
+        .toggleable(
+            value = selected, interactionSource = selectionInteraction, indication = null,
+            enabled = !busy, role = Role.Checkbox, onValueChange = onSelect,
+        ) else Modifier
+    val focusOutline = if (canSelect && !busy && focused && LocalKeyboardFocusVisible.current) {
+        Modifier.border(1.dp, colors["focus"])
+    } else Modifier
     Row(
         Modifier.fillMaxWidth()
-            .background(if (selected) colors.surfaceRaised else colors.surface)
-            .heightIn(min = 58.dp).padding(horizontal = 12.dp, vertical = 4.dp),
+            .background(background)
+            .then(focusOutline)
+            .heightIn(min = 62.dp)
+            .then(selectionTarget)
+            .padding(horizontal = 12.dp, vertical = 4.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         if (selecting) {
-            Box(Modifier.width(82.dp)) {
-                LixingCheckbox(
-                    "选择", selected, onSelect,
-                    Modifier.semantics { contentDescription = "选择 ${row.title}" },
-                    enabled = !busy && row.selectable,
-                )
-            }
+            BatchSelectionMark(selected, enabled = !busy && canSelect)
         }
         Box(
             Modifier.size(32.dp).background(colors.surfaceRaised, RoundedCornerShape(6.dp)),
             contentAlignment = Alignment.Center,
         ) {
-            if (icon != null) {
-                Image(icon, contentDescription = null, Modifier.size(24.dp))
-            } else {
-                BasicText(row.title.take(1), style = TextStyle(color = colors.textMuted, fontSize = 15.sp))
-            }
+            if (icon != null) Image(icon, contentDescription = null, Modifier.size(26.dp))
+            else LixingText(row.title.take(1), LixingTextRole.Body, color = colors.textMuted)
         }
-        Column(Modifier.weight(1f).padding(horizontal = 10.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-            BasicText(row.title, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                style = TextStyle(color = colors.text, fontSize = 14.sp, fontWeight = FontWeight.Medium))
-            BasicText(row.detail, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                style = TextStyle(color = colors.textMuted, fontSize = 11.sp))
-        }
+        AppName(row.title, location, Modifier.weight(1f))
         if (row.key.isNotBlank()) {
             if (selecting) {
-                val iconStatus = if (row.iconChecked) "仅图标" else "显示名称"
-                BasicText(
-                    "$iconStatus · $stackDetail",
-                    Modifier.width(148.dp),
-                    style = TextStyle(color = colors.textMuted, fontSize = 11.sp),
-                )
+                LixingText(display.label, LixingTextRole.Caption, color = colors.textMuted)
+                LixingText(stackDetail, LixingTextRole.Caption, color = colors.textMuted)
             } else {
-                Column(Modifier.width(106.dp)) {
-                    LixingCheckbox(
-                        "仅图标", row.iconChecked, { onChange(row.iconChange(it)) },
-                        Modifier.semantics { contentDescription = "${row.title} 的仅图标设置" },
-                        enabled = !busy,
-                    )
-                    BasicText(iconDetail, Modifier.padding(start = 26.dp),
-                        style = TextStyle(color = colors.textMuted, fontSize = 10.sp))
-                }
-                Column(Modifier.width(126.dp)) {
+                val shared = row.processKey?.let { usesProcessRule(row.key, it, row.iconRule, row.stackRule) } == true
+                LixingSelect(
+                    if (shared) "显示方式 · 同程序" else "显示方式",
+                    displayOptions, display.name,
+                    { onChange(row.iconChange(it == DisplayFilter.ICON.name)) },
+                    Modifier.width(154.dp).semantics { contentDescription = "${row.title} 的显示方式" },
+                    enabled = !busy,
+                )
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
                     LixingTriStateCheckbox(
                         "叠放", stackState,
                         { onChange(row.stackChange(stackState != ToggleableState.On)) },
@@ -1869,25 +2048,57 @@ private fun AppSettingsRow(
                         },
                         enabled = !busy,
                     )
-                    BasicText(stackDetail, Modifier.padding(start = 26.dp),
-                        style = TextStyle(color = colors.textMuted, fontSize = 10.sp))
+                    if (row.stackRule == null) {
+                        LixingText("跟随系统", LixingTextRole.Label, color = colors.textMuted)
+                    }
                 }
             }
         }
     }
-    Box(Modifier.fillMaxWidth().size(1.dp).background(colors.border.copy(alpha = 0.24f)))
+    LixingDivider()
 }
 
-@OptIn(ExperimentalFoundationApi::class)
-@androidx.compose.runtime.Composable
+@Composable
+private fun BatchSelectionMark(selected: Boolean, enabled: Boolean) {
+    // The row owns input and semantics; this marker is deliberately not another control.
+    val colors = LixingTheme.colors
+    val edge = colors[when {
+        !enabled -> "disabledEdge"
+        selected -> "accentEdge"
+        else -> "borderControl"
+    }]
+    val fill = colors[when {
+        !enabled -> "disabledFill"
+        selected -> "choiceFill"
+        else -> "surface"
+    }]
+    val mark = colors[if (enabled) "onChoiceFill" else "disabledText"]
+    Canvas(Modifier.padding(horizontal = 4.dp).size(18.dp)) {
+        val radius = CornerRadius(4.dp.toPx())
+        drawRoundRect(fill, cornerRadius = radius)
+        drawRoundRect(edge, cornerRadius = radius, style = Stroke(1.dp.toPx()))
+        if (selected) {
+            val joint = Offset(size.width * 0.42f, size.height * 0.68f)
+            val stroke = 2.dp.toPx()
+            drawLine(mark, Offset(size.width * 0.25f, size.height * 0.51f), joint, stroke, StrokeCap.Round)
+            drawLine(mark, joint, Offset(size.width * 0.75f, size.height * 0.33f), stroke, StrokeCap.Round)
+        }
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class, ExperimentalLayoutApi::class)
+@Composable
 private fun Picker(
     snapshot: Snapshot,
     error: String?,
     listReadFailed: Boolean,
     busy: Boolean,
     feedback: String?,
+    onRetry: (() -> Unit)?,
     onOpenSettings: () -> Unit,
     onOpenSupport: () -> Unit,
+    settingsFocus: FocusRequester,
+    supportFocus: FocusRequester,
     onRemoveApps: (List<String>) -> Unit,
     onWrite: (RuleWriteRequest) -> Unit,
 ) {
@@ -1895,8 +2106,8 @@ private fun Picker(
     val listState = rememberLazyListState()
     val iconCache = remember { TaskbarIconCache() }
     var search by remember { mutableStateOf("") }
-    var checkedFilter by remember { mutableStateOf(CheckedFilter.ALL) }
-    var sectionFilter by remember { mutableStateOf(ALL_APP_SECTIONS) }
+    var displayFilter by remember { mutableStateOf(DisplayFilter.ALL) }
+    var statusFilter by remember { mutableStateOf(AppStatusFilter.ALL) }
     var selecting by remember { mutableStateOf(false) }
     var selection by remember { mutableStateOf(emptySet<String>()) }
     var batchAction by remember { mutableStateOf<BatchAction?>(null) }
@@ -1925,11 +2136,11 @@ private fun Picker(
         closedAppRows(snapshot, known)
     }
     val rows = remember(apps, history, saved) { pickerRows(apps, history, saved) }
-    val visibleRows = remember(rows, search, checkedFilter, sectionFilter) {
+    val locations = remember(rows) { appLocations(rows) }
+    val visibleRows = remember(rows, search, displayFilter, statusFilter) {
         val words = search.trim().split(Regex("\\s+")).filter(String::isNotBlank)
         rows.filter { row ->
-            (sectionFilter == ALL_APP_SECTIONS || row.section.name == sectionFilter) &&
-                checkedFilter.matches(row) && row.matchesSearch(words)
+            statusFilter.matches(row) && displayFilter.matches(row) && row.matchesSearch(words)
         }
     }
     val groups = remember(visibleRows) { visibleRows.groupBy { it.section } }
@@ -1950,7 +2161,8 @@ private fun Picker(
         }.map(PickerRow::selectionKey).toSet()
     }
     val cleanupTargets = selectedRows.filter { it.selectionKey in cleanupKeys }.map(PickerRow::key)
-    val resetting = search.isNotEmpty() || checkedFilter != CheckedFilter.ALL || sectionFilter != ALL_APP_SECTIONS
+    val dropdownFiltered = displayFilter != DisplayFilter.ALL || statusFilter != AppStatusFilter.ALL
+    val filtering = search.isNotEmpty() || dropdownFiltered
     val allSelected = selectableKeys.isNotEmpty() && selection.containsAll(selectableKeys)
     val scrollbarStyle = remember(colors.textMuted) {
         ScrollbarStyle(
@@ -1970,10 +2182,12 @@ private fun Picker(
         snapshot.historyError != null -> "历史记录暂时无法读取"
         else -> null
     }
-    val status = when {
-        busy -> "正在处理所选设置…"
-        error != null -> error
-        else -> listOfNotNull(feedback, serviceStatus).joinToString(" · ").ifBlank { "任务栏已连接" }
+    val primaryStatus = when {
+        busy -> "正在处理所选设置…" to Tone.Info
+        error != null -> error to Tone.Danger
+        serviceStatus != null -> serviceStatus to
+            if (snapshot.status == "inactive" || snapshot.historyError != null) Tone.Danger else Tone.Info
+        else -> null
     }
 
     fun clearSelection() {
@@ -1983,12 +2197,12 @@ private fun Picker(
 
     fun resetFilters() {
         search = ""
-        checkedFilter = CheckedFilter.ALL
-        sectionFilter = ALL_APP_SECTIONS
+        displayFilter = DisplayFilter.ALL
+        statusFilter = AppStatusFilter.ALL
         clearSelection()
     }
 
-    LaunchedEffect(search, checkedFilter, sectionFilter) { listState.scrollToItem(0) }
+    LaunchedEffect(search, displayFilter, statusFilter) { listState.scrollToItem(0) }
     LaunchedEffect(selectableKeys) { selection = selection.intersect(selectableKeys) }
     LaunchedEffect(cleanupConfirmation, restoreApplyFocus) {
         if (cleanupConfirmation != null) cancelFocus.requestFocus()
@@ -1999,66 +2213,59 @@ private fun Picker(
     }
 
     Column(
-        Modifier.fillMaxSize().background(colors.canvas).padding(horizontal = 20.dp, vertical = 16.dp),
-        verticalArrangement = Arrangement.spacedBy(9.dp),
+        Modifier.fillMaxSize().background(colors.canvas).padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            BasicText("应用列表", Modifier.weight(1f).semantics { heading() },
-                style = TextStyle(color = colors.text, fontSize = 25.sp, fontWeight = FontWeight.SemiBold))
-            LixingButton(
-                if (selecting) "退出选择" else "批量选择",
-                { selecting = !selecting; clearSelection() },
+        Row(
+            Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            LixingText(PICKER_WINDOW_TITLE, LixingTextRole.Title, Modifier.semantics { heading() })
+            LixingChip("${snapshot.appCount?.toString() ?: "—"} / 500",
+                Modifier.semantics { contentDescription = "应用记录" })
+            Spacer(Modifier.weight(1f))
+            LixingToggleButton(
+                if (selecting) "完成选择" else "批量选择", selecting,
+                { selecting = it; clearSelection() },
                 enabled = !busy && (selecting || selectableKeys.isNotEmpty()),
-                variant = if (selecting) ButtonVariant.Selected else ButtonVariant.Default,
             )
-            LixingButton("支持开发", onOpenSupport)
-            LixingButton("设置", onOpenSettings, variant = ButtonVariant.Quiet)
+            LixingSupportButton(onOpenSupport, modifier = Modifier.focusRequester(supportFocus))
+            LixingButton("设置", onOpenSettings, Modifier.focusRequester(settingsFocus))
         }
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            LixingTextField("搜索应用", search, { search = it; clearSelection() }, Modifier.weight(1f),
-                enabled = !busy)
-            LixingSelect(
-                "勾选状态", CheckedFilter.entries.map { ChoiceOption(it.name, it.label) }, checkedFilter.name,
-                {
-                    val requested = CheckedFilter.valueOf(it)
-                    if (checkedFilter != requested) {
-                        checkedFilter = requested
-                        clearSelection()
-                    }
-                },
-                Modifier.width(190.dp), enabled = !busy,
-            )
-            LixingSelect(
-                "应用分类",
-                listOf(ChoiceOption(ALL_APP_SECTIONS, "全部分类")) + AppSection.entries.map { ChoiceOption(it.name, it.label) },
-                sectionFilter,
-                {
-                    if (sectionFilter != it) {
-                        sectionFilter = it
-                        clearSelection()
-                    }
-                },
-                Modifier.width(176.dp), enabled = !busy,
-            )
+        FlowRow(
+            Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Row(
+                Modifier.widthIn(min = 218.dp).weight(1f),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.Bottom,
+            ) {
+                LixingTextField("搜索应用名称或路径", search, { search = it; clearSelection() },
+                    Modifier.weight(1f), enabled = !busy)
+                if (search.isNotEmpty()) LixingButton("清除", {
+                    search = ""
+                    clearSelection()
+                }, enabled = !busy, variant = ButtonVariant.Quiet)
+            }
+            LixingSelect("显示方式", displayFilterOptions, displayFilter.name, {
+                displayFilter = DisplayFilter.valueOf(it)
+                clearSelection()
+            }, Modifier.width(146.dp), enabled = !busy)
+            LixingSelect("应用状态", appStatusOptions, statusFilter.name, {
+                statusFilter = AppStatusFilter.valueOf(it)
+                clearSelection()
+            }, Modifier.width(146.dp), enabled = !busy)
         }
-        Row(Modifier.fillMaxWidth().heightIn(min = 36.dp), verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            val selectionSummary = if (selecting) " · 已选 ${selectedRows.size} 项" else ""
-            BasicText(
-                "显示 ${visibleRows.size} / ${rows.size} 个应用$selectionSummary", Modifier.weight(1f),
-                style = TextStyle(color = colors.textMuted, fontSize = 12.sp),
-            )
-            if (selecting) LixingButton(
-                if (allSelected) "取消全选" else "全选当前结果",
-                {
-                    selection = if (allSelected) emptySet() else selectableKeys
-                    cleanupConfirmation = null
-                },
-                enabled = selectableKeys.isNotEmpty() && !busy,
-                variant = ButtonVariant.Quiet,
-            )
-            if (resetting) LixingButton("重置筛选", ::resetFilters, enabled = !busy, variant = ButtonVariant.Quiet)
+        if (filtering) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                LixingText("显示 ${visibleRows.size} / ${rows.size} 个应用",
+                    LixingTextRole.Caption, Modifier.weight(1f), colors.textMuted)
+                if (dropdownFiltered) {
+                    LixingButton("重置筛选", ::resetFilters, enabled = !busy, variant = ButtonVariant.Default)
+                }
+            }
         }
         val listShape = RoundedCornerShape(8.dp)
         Box(
@@ -2069,14 +2276,14 @@ private fun Picker(
                 val message = when {
                     snapshot.status == "loading" -> "正在读取应用…"
                     listReadFailed -> "应用列表暂时无法读取"
-                    snapshot.historyError != null && sectionFilter != AppSection.ACTIVE.name -> "历史记录暂时无法读取"
-                    !snapshot.historyLoaded && sectionFilter == AppSection.HISTORY.name -> "正在读取历史应用…"
+                    snapshot.historyError != null && statusFilter != AppStatusFilter.ACTIVE -> "历史记录暂时无法读取"
+                    !snapshot.historyLoaded && statusFilter == AppStatusFilter.HISTORY -> "正在读取历史应用…"
                     snapshot.status == "inactive" && rows.isEmpty() -> "等待任务栏模块连接"
-                    resetting -> "没有匹配的应用"
+                    filtering -> "没有匹配的应用"
                     else -> "暂无可显示的应用"
                 }
-                BasicText(message, Modifier.align(Alignment.Center).padding(12.dp),
-                    style = TextStyle(color = colors.textMuted, fontSize = 14.sp))
+                LixingText(message, LixingTextRole.Caption, Modifier.align(Alignment.Center).padding(12.dp),
+                    colors.textMuted)
             } else {
                 CompositionLocalProvider(LocalBringIntoViewSpec provides listBringIntoView) {
                     LazyColumn(
@@ -2085,21 +2292,23 @@ private fun Picker(
                     ) {
                         groups.forEach { (section, group) ->
                             stickyHeader(key = "section:${section.name}", contentType = "section") {
-                                Row(
-                                    Modifier.fillMaxWidth().background(colors.surfaceRaised)
-                                        .onSizeChanged { headerHeight = it.height }
-                                        .padding(horizontal = 12.dp, vertical = 10.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    BasicText(section.label, Modifier.weight(1f).semantics { heading() },
-                                        style = TextStyle(color = colors.text, fontWeight = FontWeight.SemiBold,
-                                            fontSize = 13.sp))
-                                    BasicText("${group.size} 项", style = TextStyle(color = colors.textMuted, fontSize = 11.sp))
+                                Column(Modifier.fillMaxWidth().background(colors.surfaceRaised)
+                                    .onSizeChanged { headerHeight = it.height }) {
+                                    Row(
+                                        Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        LixingText(section.label, Modifier.weight(1f).semantics { heading() },
+                                            size = LixingDesign.textSize("xs"), weight = FontWeight.SemiBold)
+                                        LixingText("${group.size} 项", LixingTextRole.Label, color = colors.textMuted)
+                                    }
+                                    LixingDivider()
                                 }
                             }
                             items(group, key = PickerRow::listKey, contentType = { "app" }) { row ->
                                 AppSettingsRow(
-                                    row, iconCache, selecting, row.selectionKey in selection, busy,
+                                    row, locations[row.listKey], iconCache, selecting,
+                                    row.selectionKey in selection, busy,
                                     onSelect = { checked ->
                                         selection = if (checked) selection + row.selectionKey else selection - row.selectionKey
                                         cleanupConfirmation = null
@@ -2118,36 +2327,40 @@ private fun Picker(
                 )
             }
         }
-        if (selecting) {
+
+        val batchVisibility by lixingAnimateFloatAsState(
+            if (selecting) 1f else 0f, LixingMotionRole.Panel, "Batch command bar",
+        )
+        if (selecting || batchVisibility > 0f) {
+            val batchEnabled = selecting && !busy
             Column(
-                Modifier.fillMaxWidth().background(colors.surfaceRaised, RoundedCornerShape(8.dp)).padding(10.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp),
+                Modifier.fillMaxWidth().clipToBounds().layout { measurable, constraints ->
+                    val placeable = measurable.measure(constraints)
+                    val height = (placeable.height * batchVisibility.coerceIn(0f, 1f)).roundToInt()
+                    layout(placeable.width, height) { placeable.placeRelative(0, 0) }
+                }.background(colors.surfaceRaised, RoundedCornerShape(8.dp)).padding(10.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 val confirmation = cleanupConfirmation
                 if (confirmation != null) {
                     val sameTargets = confirmation == cleanupTargets
-                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        BasicText(
-                            if (sameTargets) "清理 ${confirmation.size} 项应用的历史和设置？"
-                            else "可清理的应用已变化，请重新确认。",
-                            Modifier.weight(1f).semantics { liveRegion = LiveRegionMode.Polite },
-                            style = TextStyle(color = colors.text, fontSize = 13.sp),
-                        )
+                    LixingStatus(
+                        if (sameTargets) "清理 ${confirmation.size} 项应用的历史和设置？可能同时移除关联的程序级规则。"
+                        else "可清理的应用已变化，请重新确认。",
+                        Tone.Warning,
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         LixingButton("取消", {
                             cleanupConfirmation = null
                             restoreApplyFocus = true
-                        }, Modifier.focusRequester(cancelFocus), variant = ButtonVariant.Quiet)
+                        }, Modifier.focusRequester(cancelFocus), enabled = selecting, variant = ButtonVariant.Default)
                         LixingButton("确认清理", {
                             if (sameTargets) {
                                 cleanupConfirmation = null
+                                restoreApplyFocus = true
                                 onRemoveApps(confirmation)
                             }
-                        }, enabled = sameTargets && !busy, variant = ButtonVariant.Danger)
-                    }
-                    if (sameTargets) {
-                        BasicText("清理可能同时移除关联的程序级规则",
-                            style = TextStyle(color = colors.textMuted, fontSize = 11.sp))
+                        }, enabled = sameTargets && batchEnabled, variant = ButtonVariant.Danger)
                     }
                 } else {
                     val action = batchAction
@@ -2156,54 +2369,65 @@ private fun Picker(
                         else selectedRows.map(action::change).distinctBy { normalized(it.key) }
                     }
                     val count = if (action == BatchAction.CLEANUP) cleanupTargets.size else selectedRows.size
-                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Bottom,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.Bottom,
+                    ) {
                         LixingSelect(
-                            "批量操作", BatchAction.entries.map { ChoiceOption(it.name, it.label) },
-                            action?.name, { batchAction = BatchAction.valueOf(it) }, Modifier.weight(1f),
-                            enabled = !busy,
+                            "批量操作", batchOptions, action?.name, { batchAction = BatchAction.valueOf(it) },
+                            Modifier.weight(1f), enabled = batchEnabled,
                         )
                         LixingButton(
-                            if (action == BatchAction.CLEANUP) "清理 $count 项" else "应用到 $count 项",
+                            if (allSelected) "取消全选" else "全选当前",
                             {
-                                if (action == BatchAction.CLEANUP) {
-                                    cleanupConfirmation = cleanupTargets
-                                } else {
-                                    onWrite(RuleWriteRequest(ruleChanges, batch = true))
-                                }
+                                selection = if (allSelected) emptySet() else selectableKeys
+                                cleanupConfirmation = null
                             },
-                            Modifier.focusRequester(applyFocus),
-                            enabled = action != null && count > 0 && !busy,
-                            variant = if (action == BatchAction.CLEANUP) ButtonVariant.Danger else ButtonVariant.Primary,
+                            enabled = selectableKeys.isNotEmpty() && batchEnabled,
+                            variant = ButtonVariant.Default,
                         )
                     }
+                    LixingSubmitBar(
+                        onSubmit = {
+                            if (action == BatchAction.CLEANUP) cleanupConfirmation = cleanupTargets
+                            else onWrite(RuleWriteRequest(ruleChanges, batch = true))
+                        },
+                        modifier = Modifier.focusRequester(applyFocus),
+                        enabled = action != null && count > 0 && batchEnabled,
+                        busy = busy,
+                        submitLabel = if (action == BatchAction.CLEANUP) "清理 $count 项" else "应用到 $count 项",
+                        status = "已选 ${selectedRows.size} 项",
+                    )
                     val scopeNotice = when {
                         action == BatchAction.CLEANUP && count != selectedRows.size ->
-                            "所选应用中有 $count 项存在可清理的记录"
-                        ruleChanges.any {
-                            it.key.startsWith("path:", ignoreCase = true)
-                        } ->
-                            "包含同程序规则，也会影响共用该规则的其他应用"
+                            "所选应用中有 $count 项存在可清理的记录。"
+                        ruleChanges.any { it.key.startsWith("path:", ignoreCase = true) } ->
+                            "程序级规则也会影响共用该规则的其他应用。"
                         else -> null
                     }
-                    if (scopeNotice != null) BasicText(scopeNotice,
-                        style = TextStyle(color = colors.textMuted, fontSize = 11.sp))
+                    if (scopeNotice != null) LixingText(scopeNotice, LixingTextRole.Caption, color = colors.textMuted)
                 }
             }
         }
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            BasicText(status, Modifier.weight(1f).semantics { liveRegion = LiveRegionMode.Polite },
-                style = TextStyle(color = colors.textMuted, fontSize = 12.sp))
-            BasicText("应用记录 ${snapshot.appCount?.toString() ?: "—"}/500",
-                style = TextStyle(color = colors.textMuted, fontSize = 11.sp))
+        if (primaryStatus != null) {
+            val (message, tone) = primaryStatus
+            LixingStatus(message, tone, Modifier.fillMaxWidth(),
+                action = if (onRetry != null && !busy) {
+                    { LixingButton("重试", onRetry, variant = ButtonVariant.Quiet) }
+                } else null)
+        } else if (feedback != null) {
+            LixingStatus(feedback, Tone.Success, Modifier.fillMaxWidth())
         }
     }
 }
 
-@androidx.compose.runtime.Composable
-private fun TaskbarSettingsWindow(
-    logo: ImageBitmap,
+private enum class SettingsTab(val label: String) {
+    GENERAL("常规"), UPDATES("更新"), HELP("说明"),
+}
+
+@Composable
+internal fun TaskbarSettings(
     autostartState: AutostartState,
     autostartChanging: Boolean,
     onRetryAutostart: (() -> Unit)?,
@@ -2212,126 +2436,104 @@ private fun TaskbarSettingsWindow(
     autoNewChanging: Boolean,
     autoNewError: String?,
     onAutoNewChange: (Boolean) -> Unit,
-    onOpenHelp: () -> Unit,
-    updateLabel: String,
-    onOpenUpdate: (() -> Unit)?,
-    onClose: () -> Unit,
+    updateAvailable: Boolean,
+    theme: PickerTheme,
+    savingTheme: Boolean = false,
+    themeError: String? = null,
+    onThemeChange: (PickerTheme) -> Unit,
+    updates: @Composable () -> Unit,
 ) {
-    Window(
-        onCloseRequest = onClose,
-        title = "任务栏标签设置",
-        icon = androidx.compose.ui.graphics.painter.BitmapPainter(logo),
-        state = rememberWindowState(width = 500.dp, height = 440.dp),
-    ) {
-        LixingTheme {
-            val colors = LixingTheme.colors
-            val autostartDetail = when (autostartState.value) {
-                AutostartState.Value.LOADING -> "正在读取设置…"
-                AutostartState.Value.UNAVAILABLE -> "无法确认当前安装"
-                AutostartState.Value.ENABLED -> "已设置登录时启动"
-                AutostartState.Value.DISABLED -> "未设置登录启动"
-                AutostartState.Value.FOREIGN -> "已有其他登录启动设置"
-                AutostartState.Value.ERROR -> "读取失败，请重试"
-            }
-            val autostartCheck = when (autostartState.value) {
-                AutostartState.Value.ENABLED -> ToggleableState.On
-                AutostartState.Value.DISABLED -> ToggleableState.Off
-                else -> ToggleableState.Indeterminate
-            }
-            val autoNewCheck = when (autoNewEnabled) {
-                true -> ToggleableState.On
-                false -> ToggleableState.Off
-                null -> ToggleableState.Indeterminate
-            }
-            Column(
-                Modifier.fillMaxSize().background(colors.canvas).verticalScroll(rememberScrollState()).padding(20.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                BasicText("任务栏设置", Modifier.semantics { heading() },
-                    style = TextStyle(color = colors.text, fontSize = 22.sp, fontWeight = FontWeight.SemiBold))
-                Column(
-                    Modifier.fillMaxWidth().background(colors.surface, RoundedCornerShape(8.dp)).padding(12.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                        Column(Modifier.weight(1f)) {
-                            BasicText("新应用自动设置", style = TextStyle(color = colors.text, fontSize = 14.sp))
-                            BasicText(autoNewError ?: "首次出现时隐藏名称并叠放",
-                                style = TextStyle(color = colors.textMuted, fontSize = 12.sp))
-                        }
-                        LixingTriStateCheckbox("自动设置", autoNewCheck,
-                            { onAutoNewChange(autoNewEnabled != true) },
-                            enabled = autoNewEnabled != null && !autoNewChanging)
+    var tab by remember { mutableStateOf(SettingsTab.GENERAL) }
+    val tabs = remember { SettingsTab.entries.map { ChoiceOption(it.name, it.label) } }
+    LixingTabs(tabs, tab.name, { tab = SettingsTab.valueOf(it) }, Modifier.fillMaxWidth()) {
+        when (tab) {
+            SettingsTab.GENERAL -> {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        LixingText("主题", LixingTextRole.Body)
+                        LixingSegments(
+                            PickerTheme.entries.map { ChoiceOption(it.name, it.label, enabled = !savingTheme) },
+                            theme.name, { onThemeChange(PickerTheme.valueOf(it)) },
+                            Modifier.fillMaxWidth().semantics { contentDescription = "主题" },
+                        )
+                        if (themeError != null) LixingStatus(themeError, Tone.Danger)
                     }
-                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                        Column(Modifier.weight(1f)) {
-                            BasicText("登录 Windows 后启动", style = TextStyle(color = colors.text, fontSize = 14.sp))
-                            BasicText(autostartDetail, style = TextStyle(color = colors.textMuted, fontSize = 12.sp))
-                        }
-                        if (onRetryAutostart != null && (autostartState.value == AutostartState.Value.ERROR ||
-                                autostartState.value == AutostartState.Value.UNAVAILABLE)) {
-                            LixingButton("重试", onRetryAutostart, variant = ButtonVariant.Quiet)
-                        }
-                        LixingTriStateCheckbox("登录时启动", autostartCheck,
-                            { onAutostartChange(autostartState.value != AutostartState.Value.ENABLED) },
-                            enabled = autostartState.toggleEnabled && !autostartChanging)
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        val canChangePolicy = autoNewEnabled != null && !autoNewChanging
+                        LixingText("新应用默认策略", LixingTextRole.Body)
+                        LixingSegments(
+                            listOf(ChoiceOption("manual", "保持原样", canChangePolicy),
+                                ChoiceOption("auto", "仅图标并叠放", canChangePolicy)),
+                            autoNewEnabled?.let { if (it) "auto" else "manual" },
+                            { onAutoNewChange(it == "auto") },
+                            Modifier.fillMaxWidth().semantics { contentDescription = "新应用默认策略" },
+                        )
+                        LixingText("只影响首次出现且没有规则的应用。", LixingTextRole.Caption,
+                            color = LixingTheme.colors.textMuted)
+                        if (autoNewError != null) LixingStatus(autoNewError, Tone.Danger)
+                        else if (autoNewEnabled == null) LixingStatus("尚未读取设置", Tone.Info)
                     }
-                }
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    LixingButton("使用说明", onOpenHelp, variant = ButtonVariant.Quiet)
-                    if (onOpenUpdate != null) LixingButton(updateLabel, onOpenUpdate, variant = ButtonVariant.Quiet)
+                    LixingDivider()
+                    LixingSwitch(
+                        "开机启动", autostartState.value == AutostartState.Value.ENABLED, onAutostartChange,
+                        enabled = autostartState.toggleEnabled && !autostartChanging,
+                        fullWidth = true,
+                    )
+                    when (autostartState.value) {
+                        AutostartState.Value.ENABLED, AutostartState.Value.DISABLED ->
+                            LixingText("登录 Windows 后在托盘运行。", LixingTextRole.Caption,
+                                color = LixingTheme.colors.textMuted)
+                        AutostartState.Value.LOADING -> LixingStatus("正在读取启动设置…", Tone.Info)
+                        AutostartState.Value.FOREIGN ->
+                            LixingStatus("已存在其他登录启动登记，未作修改。", Tone.Warning)
+                        AutostartState.Value.ERROR, AutostartState.Value.UNAVAILABLE -> {
+                            val failed = autostartState.value == AutostartState.Value.ERROR
+                            LixingStatus(
+                                if (failed) "无法确认启动设置。" else "仅正式安装版可设置开机启动。",
+                                if (failed) Tone.Danger else Tone.Info,
+                                action = onRetryAutostart?.let { retry ->
+                                    { LixingButton("重试", retry, variant = ButtonVariant.Quiet) }
+                                },
+                            )
+                        }
+                    }
+                    if (updateAvailable) LixingStatus("有已验证的新版本。", Tone.Info,
+                        action = {
+                            LixingButton("查看更新", { tab = SettingsTab.UPDATES }, variant = ButtonVariant.Quiet)
+                        })
                 }
             }
+            SettingsTab.UPDATES -> updates()
+            SettingsTab.HELP -> TaskbarHelp()
         }
     }
 }
 
-
-@androidx.compose.runtime.Composable
-private fun TaskbarHelpWindow(
-    visible: Boolean,
-    onClose: () -> Unit,
-) {
-    val windowState = rememberWindowState(width = 500.dp, height = 390.dp)
-    if (!visible) return
-    val logo = remember { PickerIcon.load() }
-    Window(
-        onCloseRequest = onClose,
-        title = "任务栏标签说明",
-        state = windowState,
-        icon = androidx.compose.ui.graphics.painter.BitmapPainter(logo),
-    ) {
-        LixingTheme {
-            val colors = LixingTheme.colors
-            LixingChoiceHost {
-                Column(
-                    Modifier.fillMaxSize().background(colors.canvas)
-                        .verticalScroll(rememberScrollState()).padding(22.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    BasicText(
-                        "使用说明",
-                        Modifier.semantics { heading() },
-                        style = TextStyle(color = colors.text, fontSize = 22.sp, fontWeight = FontWeight.SemiBold),
-                    )
-                    BasicText("按名称、勾选状态和分类查找应用。批量选择中的全选只作用于当前结果。",
-                        style = TextStyle(color = colors.text, fontSize = 13.sp))
-                    BasicText("每行一个应用，可设置名称和窗口叠放。同程序规则可能影响同一程序的其他应用。",
-                        style = TextStyle(color = colors.text, fontSize = 13.sp))
-                    BasicText("新应用自动设置只作用于首次出现且没有规则的应用；关闭后保留已有设置。",
-                        style = TextStyle(color = colors.text, fontSize = 13.sp))
-                    BasicText("开启仅图标会自动叠放；自动叠放随仅图标关闭，手动叠放保留。",
-                        style = TextStyle(color = colors.text, fontSize = 13.sp))
-                    BasicText("最多记录 500 个应用；超出时移除最久未打开项。",
-                        style = TextStyle(color = colors.text, fontSize = 13.sp))
-                    BasicText("手动清理会同时删除历史和设置；再次出现时可按“新应用自动设置”重新配置。",
-                        style = TextStyle(color = colors.text, fontSize = 13.sp))
-                    BasicText("默认显示名称；未设置叠放时跟随 Windows。",
-                        style = TextStyle(color = colors.text, fontSize = 13.sp))
-                    BasicText("关闭主窗口会收进托盘，可从托盘重开或退出。",
-                        style = TextStyle(color = colors.text, fontSize = 13.sp))
+@Composable
+private fun TaskbarHelp() {
+    var expanded by remember { mutableStateOf(setOf("features")) }
+    LixingAccordion(
+        sections = listOf(
+            LixingAccordionSection("features", "它能做什么") {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    LixingText("为单个应用显示标签或仅显示图标，并单独设置窗口叠放。仅图标会自动叠放，手动设置优先。", LixingTextRole.Caption)
+                    LixingText("按名称、路径和状态筛选；全选仅作用于当前结果。更改程序级规则也会影响共用规则的应用。", LixingTextRole.Caption)
+                    LixingText("最多记录 500 个应用。确认清理后会移除所选应用的历史和规则。", LixingTextRole.Caption)
                 }
-            }
-        }
-    }
+            },
+            LixingAccordionSection("tray", "托盘与常驻运行") {
+                LixingText("关闭窗口后仍在托盘运行，双击托盘图标即可打开。", LixingTextRole.Caption)
+            },
+            LixingAccordionSection("data", "卸载与数据保留") {
+                LixingText(
+                    "卸载后保留 %USERPROFILE%\\.lixing\\TaskbarLabelPicker 下的 rules.dat 和 history。",
+                    LixingTextRole.Caption,
+                )
+            },
+        ),
+        expandedIds = expanded,
+        onExpandedChange = { id, open -> expanded = if (open) expanded + id else expanded - id },
+        modifier = Modifier.fillMaxWidth(),
+        singleExpand = true,
+    )
 }

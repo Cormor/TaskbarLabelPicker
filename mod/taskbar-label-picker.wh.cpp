@@ -2,7 +2,7 @@
 // @id              taskbar-label-picker
 // @name            任务栏标签白名单
 // @description     仅隐藏所选 Windows 11 任务栏应用的文字标签
-// @version         0.1.6
+// @version         0.1.7
 // @author          砺行
 // @include         explorer.exe
 // @architecture    x86-64
@@ -41,6 +41,7 @@ This mod uses the native Windows 11 taskbar and follows Windows' taskbar setting
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
+#include <new>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -1240,26 +1241,46 @@ bool RefreshAllTaskbars(HWND primary) {
 }
 
 bool ReadRules(const std::wstring& path, std::vector<wchar_t>& buffer, Rules& rules) {
-    HANDLE file = CreateFileW(path.c_str(), GENERIC_READ,
-                              FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-                              nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
     // An empty whitelist is represented by a present, zero-byte file. A
     // transient open failure must retain the rules currently in use.
-    if (file == INVALID_HANDLE_VALUE) return false;
+    // The bridge replaces the file atomically. Allow replacement while this
+    // handle reads one snapshot, but prevent writes to the snapshot itself.
+    winrt::file_handle file{CreateFileW(path.c_str(), GENERIC_READ,
+                                       FILE_SHARE_READ | FILE_SHARE_DELETE,
+                                       nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr)};
+    if (!file) return false;
+
+    // Both ReadFile and the acknowledgement write take a DWORD byte count.
+    // Leave room for the trailing UTF-16 NUL included in the acknowledgement.
+    constexpr DWORD maxRuleBytes = MAXDWORD - sizeof(wchar_t);
     LARGE_INTEGER length{};
-    if (!GetFileSizeEx(file, &length) || length.QuadPart > 65536 ||
-        length.QuadPart < 0 || length.QuadPart % sizeof(wchar_t) != 0) {
-        CloseHandle(file);
+    if (!GetFileSizeEx(file.get(), &length) || length.QuadPart < 0 ||
+        length.QuadPart > maxRuleBytes || length.QuadPart % sizeof(wchar_t) != 0) {
         return false;
     }
-    buffer.assign(length.QuadPart / sizeof(wchar_t) + 1, 0);
-    DWORD bytes = 0;
-    bool read = ReadFile(file, buffer.data(), length.LowPart, &bytes, nullptr);
-    CloseHandle(file);
-    if (!read || bytes != length.LowPart) return false;
-    for (const wchar_t* entry = buffer.data(); *entry; entry += wcslen(entry) + 1) {
-        rules.emplace_back(entry);
+
+    const DWORD expectedBytes = static_cast<DWORD>(length.QuadPart);
+    std::vector<wchar_t> data;
+    Rules parsed;
+    try {
+        data.resize(expectedBytes / sizeof(wchar_t) + 1);
+        DWORD bytesRead = 0;
+        if (!ReadFile(file.get(), data.data(), expectedBytes, &bytesRead, nullptr) ||
+            bytesRead != expectedBytes) {
+            return false;
+        }
+        file.close();
+        const wchar_t* end = data.data() + data.size();
+        for (const wchar_t* entry = data.data(); entry != end && *entry;) {
+            const size_t entryLength = wcslen(entry);
+            parsed.emplace_back(entry, entryLength);
+            entry += entryLength + 1;
+        }
+    } catch (const std::bad_alloc&) {
+        return false;
     }
+    buffer.swap(data);
+    rules.swap(parsed);
     return true;
 }
 

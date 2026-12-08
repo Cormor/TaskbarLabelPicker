@@ -1415,7 +1415,8 @@ internal static class TaskbarBridge
         if (icon == IntPtr.Zero) return "";
         try
         {
-            using (var bitmap = Icon.FromHandle(icon).ToBitmap())
+            using (var source = Icon.FromHandle(icon))
+            using (var bitmap = source.ToBitmap())
             using (var stream = new MemoryStream())
             {
                 bitmap.Save(stream, ImageFormat.Png);

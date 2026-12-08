@@ -49,10 +49,14 @@ def assemble(args: argparse.Namespace) -> None:
     legal = payload / "app" / "Notices"
     copy(source / "LICENSE", legal / "TaskbarLabelPicker-LICENSE.txt")
     copy(source / "THIRD_PARTY_NOTICES.md", legal / "THIRD_PARTY_NOTICES.md")
-    component_root = source / "vendor" / "lixing-components"
-    if not component_root.is_dir():
-        component_root = source.parent / "LixingComponents"
-    copy(component_root / "LICENSE", legal / "LixingComponents-LICENSE.txt")
+    bundled_license = source / "libs" / "LICENSE-LixingComponents.txt"
+    if bundled_license.is_file():
+        copy(bundled_license, legal / "LixingComponents-LICENSE.txt")
+    else:
+        component_root = source / "vendor" / "lixing-components"
+        if not component_root.is_dir():
+            component_root = source.parent / "LixingComponents"
+        copy(component_root / "LICENSE", legal / "LixingComponents-LICENSE.txt")
     copy(args.launcher, payload / "TaskbarLabelPickerLauncher.exe")
     for relative in ("windhawk.exe", "windhawk-x64-helper.exe"):
         copy(windhawk / relative, vendor / relative)

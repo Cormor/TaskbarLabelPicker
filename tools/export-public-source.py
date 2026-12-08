@@ -4,6 +4,7 @@ import argparse
 from hashlib import sha256
 import json
 from pathlib import Path
+import re
 import shutil
 import subprocess
 
@@ -16,50 +17,31 @@ PUBLIC_FILES = (
     "README.md",
     "THIRD_PARTY_NOTICES.md",
     "build.gradle.kts",
+    "docs/images/taskbar-icons-with-other-labels.png",
+    "docs/requirements-and-design.md",
+    "docs/tray-menu-rendering.md",
     "installer/Launcher.cs",
     "installer/PreparePayload.py",
     "installer/ProfileLocation.cs",
     "installer/README.md",
     "installer/TaskbarLabelPicker.nsi",
+    "libs/LICENSE-LixingComponents.txt",
+    "libs/lixing-components-compose-jvm-0.3.0.jar",
     "mod/LICENSE",
     "mod/taskbar-label-picker.wh.cpp",
+    "native/TaskbarAutomationEvents.cs",
     "native/TaskbarBridge.cs",
     "release-config.json",
     "resources/windows-x64/taskbar-label-picker.ico",
     "settings.gradle.kts",
     "src/main/kotlin/TaskbarPicker.kt",
-    "src/main/kotlin/SupportDevelopment.kt",
     "src/main/kotlin/TaskbarUpdates.kt",
     "src/main/resources/icons/taskbar-label-picker.png",
     "src/main/resources/icons/taskbar-label-picker.svg",
+    "src/test/kotlin/TaskbarPickerTest.kt",
+    "tests/LauncherAutostart.Tests.cs",
+    "tests/Test-LauncherAutostart.ps1",
     "tools/export-public-source.py",
-)
-
-
-COMPONENT_FILES = (
-    "LICENSE",
-    "compose/build.gradle.kts",
-    "compose/settings.gradle.kts",
-    "compose/gallery/build.gradle.kts",
-    "compose/gallery/src/main/kotlin/com/lixing/components/gallery/Main.kt",
-    "compose/src/main/kotlin/com/lixing/components/CanvasStyle.kt",
-    "compose/src/main/kotlin/com/lixing/components/Checks.kt",
-    "compose/src/main/kotlin/com/lixing/components/Choice.kt",
-    "compose/src/main/kotlin/com/lixing/components/ChoiceHost.kt",
-    "compose/src/main/kotlin/com/lixing/components/Commands.kt",
-    "compose/src/main/kotlin/com/lixing/components/Feedback.kt",
-    "compose/src/main/kotlin/com/lixing/components/Fields.kt",
-    "compose/src/main/kotlin/com/lixing/components/Slider.kt",
-    "compose/src/main/kotlin/com/lixing/components/Support.kt",
-    "compose/src/main/kotlin/com/lixing/components/Theme.kt",
-    "compose/src/main/resources/lixing-components/support/alipay-code.png",
-    "compose/src/main/resources/lixing-components/support/alipay-marks.png",
-    "compose/src/main/resources/lixing-components/support/wechat-code.png",
-    "compose/src/main/resources/lixing-components/support/wechat-marks.png",
-    "src/lixing_components/definitions.json",
-    "src/lixing_components/tokens.json",
-    "notices/AudioSubtitleOverlay-LICENSE.txt",
-    "notices/SimRacingOverlay-LICENSE.txt",
 )
 
 
@@ -115,17 +97,20 @@ def main() -> None:
     if subprocess.check_output((*git, "status", "--porcelain"), text=True).strip():
         raise SystemExit("The destination contains local changes. Review them before exporting again.")
     components = args.components.resolve()
-    bundled = target / "vendor" / "lixing-components"
-    if not bundled.resolve().is_relative_to(target):
-        raise SystemExit("Component destination leaves the publication repository.")
     update_source = (components / "update").resolve()
     update_target = target / "vendor" / "lixing-update"
     checked_file_set(update_source, update_target, UPDATE_FILES)
     checked_file_set(source, target, PUBLIC_FILES)
-    checked_file_set(components, bundled, COMPONENT_FILES)
+    obsolete_support = target / "src/main/kotlin/SupportDevelopment.kt"
+    if not obsolete_support.resolve().is_relative_to(target):
+        raise SystemExit("Obsolete support source leaves the publication repository.")
+    obsolete_support.unlink(missing_ok=True)
+    obsolete_components = target / "vendor" / "lixing-components"
+    if not obsolete_components.resolve().is_relative_to(target):
+        raise SystemExit("Obsolete component directory leaves the publication repository.")
+    if obsolete_components.exists():
+        shutil.rmtree(obsolete_components)
     copy_file_set(source, target, PUBLIC_FILES)
-    hashes = copy_file_set(components, bundled, COMPONENT_FILES)
-    (bundled / "SOURCE-SHA256.json").write_text(json.dumps(hashes, sort_keys=True, indent=2) + "\n", encoding="utf-8")
     hashes = copy_file_set(update_source, update_target, UPDATE_FILES)
     (update_target / "SOURCE-SHA256.json").write_text(json.dumps(hashes, sort_keys=True, indent=2) + "\n", encoding="utf-8")
     subprocess.run((*git, "status", "--short"), check=True)

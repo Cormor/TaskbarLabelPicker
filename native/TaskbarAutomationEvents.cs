@@ -99,7 +99,7 @@ internal sealed class TaskbarAutomationEvents : IDisposable
 
     static void Release(object value)
     {
-        if (value != null) Marshal.ReleaseComObject(value);
+        if (value != null && Marshal.IsComObject(value)) Marshal.FinalReleaseComObject(value);
     }
 
     [ComVisible(true), ClassInterface(ClassInterfaceType.None)]
@@ -134,19 +134,34 @@ internal sealed class TaskbarAutomationEvents : IDisposable
 
         public void HandleStructureChanged(IAutomationElement sender, int change, IntPtr runtimeId)
         {
-            if (Volatile.Read(ref stopped) != 0) return;
-            if (sender != null && change == ChildAdded && Object.Equals(Cached(sender, ClassNameProperty), buttonClass))
-                RecordVisibleButton(sender);
-            signal();
+            try
+            {
+                if (Volatile.Read(ref stopped) != 0) return;
+                if (sender != null && change == ChildAdded && Object.Equals(Cached(sender, ClassNameProperty), buttonClass))
+                    RecordVisibleButton(sender);
+                signal();
+            }
+            finally
+            {
+                Release(sender);
+            }
         }
 
         public void HandlePropertyChanged(IAutomationElement sender, int property, object newValue)
         {
-            if (Volatile.Read(ref stopped) != 0 || sender == null ||
-                !Object.Equals(Cached(sender, ClassNameProperty), buttonClass)) return;
-            if (property == IsOffscreenProperty && Object.Equals(newValue, false))
-                RecordVisibleButton(sender);
-            signal();
+            try
+            {
+                if (Volatile.Read(ref stopped) != 0 || sender == null ||
+                    !Object.Equals(Cached(sender, ClassNameProperty), buttonClass)) return;
+                if (property == IsOffscreenProperty && Object.Equals(newValue, false))
+                    RecordVisibleButton(sender);
+                signal();
+            }
+            finally
+            {
+                Release(newValue);
+                Release(sender);
+            }
         }
     }
 

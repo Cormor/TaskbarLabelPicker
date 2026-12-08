@@ -26,7 +26,8 @@ internal static class Launcher
     {
         string action = args.Length == 0 ? "" : args[0];
         if (args.Length > 1) return 2;
-        bool desktopHandoff = action == "--desktop-open" || action == "--desktop-tray";
+        bool passiveOpen = action == "--open-without-activation";
+        bool desktopHandoff = passiveOpen || action == "--desktop-open" || action == "--desktop-tray";
         if (desktopHandoff) action = action == "--desktop-tray" ? "--tray" : "";
         try
         {
@@ -70,7 +71,7 @@ internal static class Launcher
                             throw new IOException("另一个 Windhawk 实例正在运行。请先退出该实例，再打开任务栏标签。");
                         Launch(Host, "-tray-only").Dispose();
                     }
-                    Launch(App, action).Dispose();
+                    Launch(App, passiveOpen ? "--open-without-activation" : action).Dispose();
                     return 0;
                 }
                 finally { mutex.ReleaseMutex(); }
@@ -78,10 +79,10 @@ internal static class Launcher
         }
         catch (Exception failure)
         {
-            if (action == "")
+            if (action == "" && !passiveOpen)
                 MessageBox.Show(failure.Message, "任务栏标签", MessageBoxButtons.OK, MessageBoxIcon.Error);
-            else if (action == "--tray" && ProfileLocation.IsReady)
-                RecordTrayStartupFailure(failure);
+            else if ((action == "--tray" || passiveOpen) && ProfileLocation.IsReady)
+                RecordStartupFailure(failure);
             return 1;
         }
     }
@@ -110,7 +111,7 @@ internal static class Launcher
         }
     }
 
-    static void RecordTrayStartupFailure(Exception failure)
+    static void RecordStartupFailure(Exception failure)
     {
         try
         {

@@ -2,17 +2,18 @@ param([string]$Gradle = "gradle", [switch]$Offline)
 
 $ErrorActionPreference = "Stop"
 $components = $env:LIXING_TASKBAR_COMPONENTS
-if (!$components) {
-    $components = Join-Path $PSScriptRoot "vendor/lixing-components/compose"
-    if (!(Test-Path -LiteralPath $components -PathType Container)) {
-        $components = Join-Path $PSScriptRoot "../LixingComponents/compose"
+if ($components) {
+    $components = (Resolve-Path -LiteralPath $components).Path
+    if ((Get-Content -LiteralPath (Join-Path $components "build.gradle.kts") -Raw) -notmatch '(?m)^version\s*=\s*"0\.3\.0"\s*$') {
+        throw "LixingComponents 0.3.0 is required. See installer/README.md."
+    }
+    $env:LIXING_TASKBAR_COMPONENTS = $components
+} else {
+    $jarPath = Join-Path $PSScriptRoot "libs/lixing-components-compose-jvm-0.3.0.jar"
+    if (!(Test-Path -LiteralPath $jarPath -PathType Leaf)) {
+        throw "LixingComponents 0.3.0 JVM JAR missing: $jarPath. See installer/README.md."
     }
 }
-$components = (Resolve-Path -LiteralPath $components).Path
-if (!(Test-Path -LiteralPath (Join-Path $components "src/main/kotlin/com/lixing/components/Support.kt") -PathType Leaf)) {
-    throw "Use the release snapshot of LixingComponents with Support.kt. See installer/README.md."
-}
-$env:LIXING_TASKBAR_COMPONENTS = $components
 
 $framework = Join-Path $env:WINDIR "Microsoft.NET\Framework64\v4.0.30319"
 $cscArgs = @(
@@ -28,7 +29,12 @@ $cscArgs = @(
 & (Join-Path $framework "csc.exe") @cscArgs
 if ($LASTEXITCODE) { throw "Compiling TaskbarBridge.exe failed." }
 
-$gradleArgs = @("-p", $PSScriptRoot, "--console=plain", "createDistributable")
+$updateResources = Join-Path $PSScriptRoot "resources/windows-x64/update"
+if (Test-Path -LiteralPath $updateResources -PathType Container) {
+    Copy-Item -LiteralPath (Join-Path $PSScriptRoot "release-config.json") -Destination $updateResources
+}
+
+$gradleArgs = @("-p", $PSScriptRoot, "--no-daemon", "--console=plain", "createDistributable")
 if ($Offline) { $gradleArgs += "--offline" }
 & $Gradle @gradleArgs
 if ($LASTEXITCODE) { throw "Building TaskbarLabelPicker failed." }
