@@ -22,6 +22,7 @@ constexpr UINT WM_REFRESH_UI = WM_USER + 2;
 constexpr UINT WM_SHOW_MAIN = WM_USER + 3;
 constexpr UINT WM_STATE_READY = WM_USER + 4;
 constexpr UINT WM_EXIT_APP = WM_USER + 99;
+constexpr UINT_PTR IDT_LIVE_DEBOUNCE = 2001;
 constexpr UINT ID_TRAY_OPEN = 1001;
 constexpr UINT ID_TRAY_EXIT = 1002;
 constexpr int kResUiHtml = 102;
@@ -36,6 +37,106 @@ ICoreWebView2Controller* g_wvController = nullptr;
 ICoreWebView2* g_wv = nullptr;
 bool g_wvCreating = false;
 std::atomic<bool> g_exiting{false};
+std::atomic<bool> g_reinjectInFlight{false};
+HANDLE g_stopEvent = nullptr;
+HWINEVENTHOOK g_winEventShowHide = nullptr;
+HWINEVENTHOOK g_winEventName = nullptr;
+
+void AddTrayIcon(HWND hwnd);
+
+void CALLBACK LiveWindowEventProc(HWINEVENTHOOK, DWORD event, HWND hwnd, LONG idObject, LONG idChild, DWORD, DWORD) {
+    if (g_exiting || !g_hwnd || idObject != OBJID_WINDOW || idChild != CHILDID_SELF || !hwnd) return;
+    if (hwnd == g_hwnd) return;
+    // Ignore child windows; only top-level windows can appear on the taskbar.
+    if (event != EVENT_OBJECT_DESTROY && GetAncestor(hwnd, GA_ROOT) != hwnd) return;
+    if (IsWindowVisible(g_hwnd)) {
+        SetTimer(g_hwnd, IDT_LIVE_DEBOUNCE, 450, nullptr);
+    } else if (event == EVENT_OBJECT_SHOW || event == EVENT_OBJECT_DESTROY) {
+        // Keep history timestamps fresh even while minimized to tray (debounced to 3s).
+        SetTimer(g_hwnd, IDT_LIVE_DEBOUNCE, 3000, nullptr);
+    }
+}
+
+void TriggerAsyncReinject() {
+    if (g_exiting || !g_backend) return;
+    if (g_reinjectInFlight.exchange(true)) return;
+    HANDLE th = CreateThread(nullptr, 0, [](LPVOID) -> DWORD {
+        static DWORD s_lastPid = 0;
+        static int s_pidAttempts = 0;
+        const DWORD delays[] = {500, 1500, 3000};
+        for (DWORD delay : delays) {
+            if (g_exiting) break;
+            if (g_backend->IsHookActive()) break;
+            HWND tray = FindWindowW(L"Shell_TrayWnd", nullptr);
+            DWORD pid = 0;
+            if (tray) GetWindowThreadProcessId(tray, &pid);
+            if (pid != 0) {
+                if (pid != s_lastPid) {
+                    s_lastPid = pid;
+                    s_pidAttempts = 0;
+                }
+                if (s_pidAttempts < 2) {
+                    ++s_pidAttempts;
+                    g_backend->EnsureHookInjected(g_hInst);
+                }
+            }
+            if (g_stopEvent) {
+                if (WaitForSingleObject(g_stopEvent, delay) == WAIT_OBJECT_0) break;
+            } else {
+                Sleep(delay);
+            }
+            if (g_backend->IsHookActive()) {
+                if (g_hwnd && IsWindowVisible(g_hwnd)) {
+                    PostMessageW(g_hwnd, WM_REFRESH_UI, 0, 0);
+                }
+                break;
+            }
+        }
+        g_reinjectInFlight = false;
+        return 0;
+    }, nullptr, 0, nullptr);
+    if (th) CloseHandle(th);
+}
+
+// Event-driven watcher: blocks on the current explorer.exe process handle (0% CPU)
+// so even if TaskbarCreated is missed, restarting explorer.exe automatically re-injects.
+DWORD WINAPI ExplorerWatchThread(LPVOID) {
+    while (!g_exiting) {
+        HWND tray = FindWindowW(L"Shell_TrayWnd", nullptr);
+        DWORD pid = 0;
+        if (tray) GetWindowThreadProcessId(tray, &pid);
+        if (!pid) {
+            if (g_stopEvent && WaitForSingleObject(g_stopEvent, 1000) == WAIT_OBJECT_0) break;
+            continue;
+        }
+        if (g_backend && !g_backend->IsHookActive()) {
+            TriggerAsyncReinject();
+        }
+        HANDLE hExplorer = OpenProcess(SYNCHRONIZE, FALSE, pid);
+        if (!hExplorer) {
+            if (g_stopEvent && WaitForSingleObject(g_stopEvent, 2000) == WAIT_OBJECT_0) break;
+            continue;
+        }
+        HANDLE waits[2] = {g_stopEvent, hExplorer};
+        DWORD w = WaitForMultipleObjects(g_stopEvent ? 2 : 1, g_stopEvent ? waits : &hExplorer, FALSE, INFINITE);
+        CloseHandle(hExplorer);
+        if (g_exiting || (g_stopEvent && w == WAIT_OBJECT_0)) break;
+
+        // Explorer exited; wait for the new Shell_TrayWnd to appear, then re-inject.
+        for (int i = 0; i < 30 && !g_exiting; ++i) {
+            if (g_stopEvent && WaitForSingleObject(g_stopEvent, 500) == WAIT_OBJECT_0) break;
+            HWND newTray = FindWindowW(L"Shell_TrayWnd", nullptr);
+            DWORD newPid = 0;
+            if (newTray) GetWindowThreadProcessId(newTray, &newPid);
+            if (newPid && newPid != pid) {
+                if (g_hwnd) AddTrayIcon(g_hwnd);
+                TriggerAsyncReinject();
+                break;
+            }
+        }
+    }
+    return 0;
+}
 
 std::wstring LoadEmbeddedHtml(HMODULE mod) {
     HRSRC res = FindResourceW(mod, MAKEINTRESOURCEW(kResUiHtml), RT_RCDATA);
@@ -53,15 +154,16 @@ std::wstring LoadEmbeddedHtml(HMODULE mod) {
 
 std::atomic<bool> g_refreshInFlight{false};
 
-void RequestAsyncStatePush() {
-    if (!g_wv || !g_backend || !g_hwnd) return;
+void RequestAsyncStatePush(bool allowHiddenHistorySync = false) {
+    if (!g_backend || !g_hwnd) return;
+    if (!allowHiddenHistorySync && !g_wv) return;
     if (g_refreshInFlight.exchange(true)) return;
     HANDLE th = CreateThread(nullptr, 0, [](LPVOID) -> DWORD {
         CoInitializeEx(nullptr, COINIT_MULTITHREADED);
         auto* json = new std::wstring(g_backend->BuildStateJson());
         CoUninitialize();
         g_refreshInFlight = false;
-        if (g_hwnd) {
+        if (g_hwnd && g_wv && IsWindowVisible(g_hwnd)) {
             PostMessageW(g_hwnd, WM_STATE_READY, 0, reinterpret_cast<LPARAM>(json));
         } else {
             delete json;
@@ -107,6 +209,11 @@ public:
             if (g_backend) {
                 std::wstring msg(json);
                 g_backend->HandleWebMessage(msg, g_hwnd);
+                if (!g_backend->IsHookActive() &&
+                    (msg.find(L"\"batchSet\"") != std::wstring::npos ||
+                     msg.find(L"\"clearItems\"") != std::wstring::npos)) {
+                    TriggerAsyncReinject();
+                }
                 if (msg.find(L"\"ready\"") != std::wstring::npos ||
                     msg.find(L"\"batchSet\"") != std::wstring::npos ||
                     msg.find(L"\"clearItems\"") != std::wstring::npos) {
@@ -273,17 +380,8 @@ DWORD WINAPI ProfileWatchThread(LPVOID) {
 
 LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     if (msg == g_wmTaskbarCreated && g_wmTaskbarCreated != 0) {
-        static ULONGLONG s_windowStart = 0;
-        static int s_reinjectCount = 0;
         AddTrayIcon(hwnd);
-        ULONGLONG now = GetTickCount64();
-        if (now - s_windowStart > 60000) {
-            s_windowStart = now;
-            s_reinjectCount = 0;
-        }
-        if (++s_reinjectCount <= 2) {
-            if (g_backend) g_backend->EnsureHookInjected(g_hInst);
-        }
+        TriggerAsyncReinject();
         return 0;
     }
     switch (msg) {
@@ -325,6 +423,13 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         case WM_REFRESH_UI:
             PushStateToWebView();
             return 0;
+        case WM_TIMER:
+            if (wp == IDT_LIVE_DEBOUNCE) {
+                KillTimer(hwnd, IDT_LIVE_DEBOUNCE);
+                RequestAsyncStatePush(true);
+                return 0;
+            }
+            break;
         case WM_STATE_READY: {
             auto* json = reinterpret_cast<std::wstring*>(lp);
             if (json) {
@@ -338,6 +443,7 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             return 0;
         case WM_EXIT_APP:
             g_exiting = true;
+            if (g_stopEvent) SetEvent(g_stopEvent);
             Shell_NotifyIconW(NIM_DELETE, &g_nid);
             if (g_wvController) {
                 g_wvController->Close();
@@ -449,9 +555,20 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR cmdLine, int) {
     }
     BOOL darkTitle = TRUE;
     DwmSetWindowAttribute(g_hwnd, 20 /*DWMWA_USE_IMMERSIVE_DARK_MODE*/, &darkTitle, sizeof(darkTitle));
+    if (g_wmTaskbarCreated) {
+        ChangeWindowMessageFilterEx(g_hwnd, g_wmTaskbarCreated, MSGFLT_ALLOW, nullptr);
+    }
 
+    g_stopEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
     AddTrayIcon(g_hwnd);
     HANDLE hWatch = CreateThread(nullptr, 0, ProfileWatchThread, nullptr, 0, nullptr);
+    HANDLE hExplorerWatch = CreateThread(nullptr, 0, ExplorerWatchThread, nullptr, 0, nullptr);
+    g_winEventShowHide = SetWinEventHook(EVENT_OBJECT_DESTROY, EVENT_OBJECT_HIDE, nullptr,
+                                         LiveWindowEventProc, 0, 0,
+                                         WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
+    g_winEventName = SetWinEventHook(EVENT_OBJECT_NAMECHANGE, EVENT_OBJECT_NAMECHANGE, nullptr,
+                                     LiveWindowEventProc, 0, 0,
+                                     WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
 
     if (!trayOnly) {
         ShowMainWindow(!noActivate);
@@ -464,9 +581,20 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR cmdLine, int) {
     }
 
     g_exiting = true;
+    if (g_winEventShowHide) { UnhookWinEvent(g_winEventShowHide); g_winEventShowHide = nullptr; }
+    if (g_winEventName) { UnhookWinEvent(g_winEventName); g_winEventName = nullptr; }
+    if (g_stopEvent) SetEvent(g_stopEvent);
     if (hWatch) {
         WaitForSingleObject(hWatch, 1500);
         CloseHandle(hWatch);
+    }
+    if (hExplorerWatch) {
+        WaitForSingleObject(hExplorerWatch, 1500);
+        CloseHandle(hExplorerWatch);
+    }
+    if (g_stopEvent) {
+        CloseHandle(g_stopEvent);
+        g_stopEvent = nullptr;
     }
     if (hMutex) CloseHandle(hMutex);
     CoUninitialize();

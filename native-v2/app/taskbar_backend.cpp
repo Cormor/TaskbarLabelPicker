@@ -64,6 +64,52 @@ std::wstring Base64Encode(const BYTE* data, DWORD len) {
     return out;
 }
 
+std::wstring Sha256HexUpper(const std::wstring& input) {
+    std::string u8 = WideToUtf8(input);
+    HCRYPTPROV hProv = 0;
+    HCRYPTHASH hHash = 0;
+    std::wstring hex;
+    if (CryptAcquireContextW(&hProv, nullptr, nullptr, PROV_RSA_AES, CRYPT_VERIFYCONTEXT)) {
+        if (CryptCreateHash(hProv, CALG_SHA_256, 0, 0, &hHash)) {
+            if (CryptHashData(hHash, reinterpret_cast<const BYTE*>(u8.data()), static_cast<DWORD>(u8.size()), 0)) {
+                BYTE digest[32]{};
+                DWORD dlen = sizeof(digest);
+                if (CryptGetHashParam(hHash, HP_HASHVAL, digest, &dlen, 0)) {
+                    static constexpr wchar_t kHex[] = L"0123456789ABCDEF";
+                    hex.reserve(64);
+                    for (DWORD i = 0; i < dlen; ++i) {
+                        hex.push_back(kHex[(digest[i] >> 4) & 0xF]);
+                        hex.push_back(kHex[digest[i] & 0xF]);
+                    }
+                }
+            }
+            CryptDestroyHash(hHash);
+        }
+        CryptReleaseContext(hProv, 0);
+    }
+    return hex;
+}
+
+std::string Base64EncodeUtf8(const std::wstring& s) {
+    std::string u8 = WideToUtf8(s);
+    if (u8.empty()) return {};
+    std::wstring b64 = Base64Encode(reinterpret_cast<const BYTE*>(u8.data()), static_cast<DWORD>(u8.size()));
+    return WideToUtf8(b64);
+}
+
+long long CurrentUnixMs() {
+    FILETIME ft{};
+    GetSystemTimeAsFileTime(&ft);
+    ULARGE_INTEGER uli{};
+    uli.LowPart = ft.dwLowDateTime;
+    uli.HighPart = ft.dwHighDateTime;
+    constexpr unsigned long long kEpochDiff = 116444736000000000ULL;
+    return static_cast<long long>((uli.QuadPart - kEpochDiff) / 10000ULL);
+}
+
+std::mutex g_histWriteMutex;
+std::unordered_map<std::wstring, long long> g_lastHistWriteMs;
+
 std::wstring Base64DecodeUtf8(const std::string& b64) {
     if (b64.empty()) return {};
     DWORD binLen = 0;
@@ -322,6 +368,9 @@ bool TaskbarBackend::EnsureHookInjected(HMODULE selfModule) {
                 }
             }
             if (needExtract) {
+                // If an older hook DLL is loaded in explorer.exe, gracefully unload it first so new DLL can overwrite cleanly.
+                UnloadHook();
+                Sleep(400);
                 std::wstring cabPath = runtimeDir_ + L"\\payload.cab";
                 HANDLE f = CreateFileW(cabPath.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_TEMPORARY, nullptr);
                 if (f != INVALID_HANDLE_VALUE) {
@@ -533,73 +582,94 @@ std::vector<TaskbarItem> TaskbarBackend::EnumLiveItems() const {
         return out;
     }
 
+    auto collectButtons = [&](IUIAutomationElement* root, IUIAutomationCondition* cond) -> int {
+        int foundCount = 0;
+        IUIAutomationElementArray* arr = nullptr;
+        if (SUCCEEDED(root->FindAll(TreeScope_Descendants, cond, &arr)) && arr) {
+            int len = 0;
+            arr->get_Length(&len);
+            for (int i = 0; i < len; ++i) {
+                IUIAutomationElement* el = nullptr;
+                if (SUCCEEDED(arr->GetElement(i, &el)) && el) {
+                    BSTR name = nullptr;
+                    BSTR autoId = nullptr;
+                    el->get_CurrentName(&name);
+                    el->get_CurrentAutomationId(&autoId);
+                    if (autoId && SysStringLen(autoId) > 0) {
+                        std::wstring aid(autoId);
+                        std::wstring identity;
+                        std::wstring procKey;
+                        HWND hwnd = nullptr;
+                        if (aid.rfind(L"Appid: ", 0) == 0) {
+                            identity = L"id:" + aid.substr(7);
+                            procKey = aid.substr(7);
+                        } else if (aid.rfind(L"Window: 0x", 0) == 0) {
+                            uintptr_t hv = wcstoull(aid.c_str() + 10, nullptr, 16);
+                            hwnd = reinterpret_cast<HWND>(hv);
+                            procKey = GetProcessPathFromHwnd(hwnd);
+                            identity = procKey.empty() ? aid : (L"path:" + procKey);
+                        }
+                        if (!identity.empty()) {
+                            ++foundCount;
+                            std::wstring lowId = ToLower(identity);
+                            bool merged = false;
+                            for (auto& existing : out) {
+                                if (ToLower(existing.identity) == lowId) {
+                                    existing.windows++;
+                                    merged = true;
+                                    break;
+                                }
+                            }
+                            if (!merged) {
+                                TaskbarItem item{};
+                                item.section = L"live";
+                                item.identity = identity;
+                                item.title = (name && SysStringLen(name) > 0) ? std::wstring(name) : procKey;
+                                item.processKey = procKey;
+                                item.iconBase64 = ExtractAppIconBase64(hwnd, procKey, lowId);
+                                item.windows = 1;
+                                out.push_back(std::move(item));
+                            }
+                        }
+                    }
+                    if (name) SysFreeString(name);
+                    if (autoId) SysFreeString(autoId);
+                    el->Release();
+                }
+            }
+            arr->Release();
+        }
+        return foundCount;
+    };
+
     auto collectFromTray = [&](HWND tray) {
         if (!tray) return;
         IUIAutomationElement* root = nullptr;
         if (FAILED(uia->ElementFromHandle(tray, &root)) || !root) return;
 
+        int matched = 0;
         VARIANT varClass{};
         varClass.vt = VT_BSTR;
         varClass.bstrVal = SysAllocString(L"Taskbar.TaskListButtonAutomationPeer");
         IUIAutomationCondition* cond = nullptr;
         if (SUCCEEDED(uia->CreatePropertyCondition(UIA_ClassNamePropertyId, varClass, &cond)) && cond) {
-            IUIAutomationElementArray* arr = nullptr;
-            if (SUCCEEDED(root->FindAll(TreeScope_Descendants, cond, &arr)) && arr) {
-                int len = 0;
-                arr->get_Length(&len);
-                for (int i = 0; i < len; ++i) {
-                    IUIAutomationElement* el = nullptr;
-                    if (SUCCEEDED(arr->GetElement(i, &el)) && el) {
-                        BSTR name = nullptr;
-                        BSTR autoId = nullptr;
-                        el->get_CurrentName(&name);
-                        el->get_CurrentAutomationId(&autoId);
-                        if (autoId && SysStringLen(autoId) > 0) {
-                            std::wstring aid(autoId);
-                            std::wstring identity;
-                            std::wstring procKey;
-                            HWND hwnd = nullptr;
-                            if (aid.rfind(L"Appid: ", 0) == 0) {
-                                identity = L"id:" + aid.substr(7);
-                                procKey = aid.substr(7);
-                            } else if (aid.rfind(L"Window: 0x", 0) == 0) {
-                                uintptr_t hv = wcstoull(aid.c_str() + 10, nullptr, 16);
-                                hwnd = reinterpret_cast<HWND>(hv);
-                                procKey = GetProcessPathFromHwnd(hwnd);
-                                identity = procKey.empty() ? aid : (L"path:" + procKey);
-                            }
-                            if (!identity.empty()) {
-                                std::wstring lowId = ToLower(identity);
-                                bool merged = false;
-                                for (auto& existing : out) {
-                                    if (ToLower(existing.identity) == lowId) {
-                                        existing.windows++;
-                                        merged = true;
-                                        break;
-                                    }
-                                }
-                                if (!merged) {
-                                    TaskbarItem item{};
-                                    item.section = L"live";
-                                    item.identity = identity;
-                                    item.title = (name && SysStringLen(name) > 0) ? std::wstring(name) : procKey;
-                                    item.processKey = procKey;
-                                    item.iconBase64 = ExtractAppIconBase64(hwnd, procKey, lowId);
-                                    item.windows = 1;
-                                    out.push_back(std::move(item));
-                                }
-                            }
-                        }
-                        if (name) SysFreeString(name);
-                        if (autoId) SysFreeString(autoId);
-                        el->Release();
-                    }
-                }
-                arr->Release();
-            }
+            matched = collectButtons(root, cond);
             cond->Release();
         }
         VariantClear(&varClass);
+
+        // Fallback for Windows 11 builds where the automation peer class name differs:
+        // scan Button descendants whose AutomationId starts with "Appid: " or "Window: 0x".
+        if (matched == 0) {
+            VARIANT varBtn{};
+            varBtn.vt = VT_I4;
+            varBtn.lVal = UIA_ButtonControlTypeId;
+            IUIAutomationCondition* btnCond = nullptr;
+            if (SUCCEEDED(uia->CreatePropertyCondition(UIA_ControlTypePropertyId, varBtn, &btnCond)) && btnCond) {
+                collectButtons(root, btnCond);
+                btnCond->Release();
+            }
+        }
         root->Release();
     };
 
@@ -690,17 +760,52 @@ std::wstring TaskbarBackend::BuildStateJson() {
 
     auto items = EnumLiveItems();
     std::unordered_set<std::wstring> seen;
+    std::wstring histDir = profileDir_ + L"\\history";
+    SHCreateDirectoryExW(nullptr, histDir.c_str(), nullptr);
+    const long long nowMs = CurrentUnixMs();
+
     for (auto& it : items) {
         resolveRuleState(it);
-        seen.insert(ToLower(it.identity));
+        std::wstring lowId = ToLower(it.identity);
+        seen.insert(lowId);
         if (!it.processKey.empty()) seen.insert(ToLower(it.processKey));
+
+        // Persist/refresh live taskbar item into history/<SHA256(lowId)>.entry with latest LastSeenUnixMs
+        bool shouldWrite = false;
+        {
+            std::lock_guard<std::mutex> lk(g_histWriteMutex);
+            auto prev = g_lastHistWriteMs.find(lowId);
+            if (prev == g_lastHistWriteMs.end() || (nowMs - prev->second) >= 15000) {
+                g_lastHistWriteMs[lowId] = nowMs;
+                shouldWrite = true;
+            }
+        }
+        if (shouldWrite) {
+            std::wstring hashName = Sha256HexUpper(lowId);
+            if (!hashName.empty()) {
+                std::wstring entryPath = histDir + L"\\" + hashName + L".entry";
+                std::wstring tmpPath = entryPath + L".tmp";
+                std::string line = Base64EncodeUtf8(it.title) + "\t" +
+                                   Base64EncodeUtf8(it.identity) + "\t" +
+                                   Base64EncodeUtf8(it.processKey) + "\t" +
+                                   WideToUtf8(it.iconBase64) + "\t" +
+                                   std::to_string(nowMs) + "\n";
+                HANDLE hf = CreateFileW(tmpPath.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+                if (hf != INVALID_HANDLE_VALUE) {
+                    DWORD w = 0;
+                    WriteFile(hf, line.data(), static_cast<DWORD>(line.size()), &w, nullptr);
+                    CloseHandle(hf);
+                    MoveFileExW(tmpPath.c_str(), entryPath.c_str(), MOVEFILE_REPLACE_EXISTING);
+                }
+            }
+        }
     }
 
     // Load history/*.entry (5-field TSV: Base64(Title)\tBase64(Identity)\tBase64(ProcessKey)\tIconBase64\tLastSeenUnixMs)
+    // Read all entries first, sort by LastSeenUnixMs descending (most recent first), then deduplicate.
     struct HistEntry { TaskbarItem item; long long lastSeen = 0; };
-    std::vector<HistEntry> histList;
+    std::vector<HistEntry> rawHist;
     WIN32_FIND_DATAW fd{};
-    std::wstring histDir = profileDir_ + L"\\history";
     HANDLE hFind = FindFirstFileW((histDir + L"\\*.entry").c_str(), &fd);
     if (hFind != INVALID_HANDLE_VALUE) {
         do {
@@ -720,9 +825,7 @@ std::wstring TaskbarBackend::BuildStateJson() {
                 }
                 if (parts.size() >= 5) {
                     std::wstring id = Base64DecodeUtf8(parts[1]);
-                    std::wstring low = ToLower(id);
-                    if (!id.empty() && !seen.count(low)) {
-                        seen.insert(low);
+                    if (!id.empty()) {
                         HistEntry he{};
                         he.item.section = L"history";
                         he.item.title = Base64DecodeUtf8(parts[0]);
@@ -732,17 +835,24 @@ std::wstring TaskbarBackend::BuildStateJson() {
                         he.item.windows = 0;
                         resolveRuleState(he.item);
                         he.lastSeen = _atoi64(parts[4].c_str());
-                        histList.push_back(std::move(he));
+                        rawHist.push_back(std::move(he));
                     }
                 }
             }
         } while (FindNextFileW(hFind, &fd));
         FindClose(hFind);
     }
-    std::sort(histList.begin(), histList.end(), [](const HistEntry& a, const HistEntry& b) {
-        return a.lastSeen > b.lastSeen;
+    std::sort(rawHist.begin(), rawHist.end(), [](const HistEntry& a, const HistEntry& b) {
+        if (a.lastSeen != b.lastSeen) return a.lastSeen > b.lastSeen;
+        return a.item.title < b.item.title;
     });
-    for (auto& he : histList) items.push_back(std::move(he.item));
+    for (auto& he : rawHist) {
+        std::wstring low = ToLower(he.item.identity);
+        if (seen.count(low)) continue;
+        seen.insert(low);
+        if (!he.item.processKey.empty()) seen.insert(ToLower(he.item.processKey));
+        items.push_back(std::move(he.item));
+    }
 
     // Add remaining saved rules not in live or history
     std::unordered_set<std::wstring> allSaved;

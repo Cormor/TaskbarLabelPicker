@@ -736,6 +736,42 @@ bool ResolveTaskbarHostSymbols() {
     return WindhawkUtils::HookSymbols(module, symbols, ARRAYSIZE(symbols));
 }
 
+bool TryReadUnknownOffsetSafe(BYTE* base, size_t offset, IUnknown** outUnknown) {
+    __try {
+        *outUnknown = *reinterpret_cast<IUnknown**>(base + offset);
+        return *outUnknown != nullptr;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        *outUnknown = nullptr;
+        return false;
+    }
+}
+
+size_t ParseTaskbarHostElementOffset(const BYTE* code) {
+    if (!code) return 0;
+    // Scan first 32 bytes of TaskbarHost::FrameHeight for add/lea rcx, [rcx+disp].
+    for (size_t i = 0; i < 26; ++i) {
+        // 48 83 C1 imm8  (add rcx, imm8)
+        if (code[i] == 0x48 && code[i + 1] == 0x83 && code[i + 2] == 0xC1 && code[i + 3] > 0 && code[i + 3] <= 0x7F) {
+            return code[i + 3];
+        }
+        // 48 81 C1 imm32 (add rcx, imm32)
+        if (code[i] == 0x48 && code[i + 1] == 0x81 && code[i + 2] == 0xC1) {
+            uint32_t disp = *reinterpret_cast<const uint32_t*>(code + i + 3);
+            if (disp > 0 && disp < 0x400) return disp;
+        }
+        // 48 8D 49 imm8  (lea rcx, [rcx+imm8])
+        if (code[i] == 0x48 && code[i + 1] == 0x8D && code[i + 2] == 0x49 && code[i + 3] > 0 && code[i + 3] <= 0x7F) {
+            return code[i + 3];
+        }
+        // 48 8D 89 imm32 (lea rcx, [rcx+imm32])
+        if (code[i] == 0x48 && code[i + 1] == 0x8D && code[i + 2] == 0x89) {
+            uint32_t disp = *reinterpret_cast<const uint32_t*>(code + i + 3);
+            if (disp > 0 && disp < 0x400) return disp;
+        }
+    }
+    return 0;
+}
+
 XamlRoot GetTaskbarRoot(HWND tray) {
     WCHAR className[32]{};
     GetClassNameW(tray, className, ARRAYSIZE(className));
@@ -764,19 +800,45 @@ XamlRoot GetTaskbarRoot(HWND tray) {
     } reference{host[1]};
     if (!host[0]) return nullptr;
 
-    // TaskbarHost::FrameHeight starts by moving this to its XAML element.
-    // Only use the observed x64 encoding, since this is a private layout.
-    auto code = static_cast<const BYTE*>(TaskbarHostFrameHeight);
-    if (code[0] != 0x48 || code[1] != 0x83 || code[2] != 0xEC ||
-        code[4] != 0x48 || code[5] != 0x83 || code[6] != 0xC1 ||
-        code[7] == 0 || code[7] > 0x7F) {
-        Wh_Log(L"Unsupported TaskbarHost::FrameHeight layout");
-        return nullptr;
+    auto hostBase = static_cast<BYTE*>(host[0]);
+    size_t parsedOffset = ParseTaskbarHostElementOffset(static_cast<const BYTE*>(TaskbarHostFrameHeight));
+    if (parsedOffset != 0) {
+        IUnknown* unknown = nullptr;
+        if (TryReadUnknownOffsetSafe(hostBase, parsedOffset, &unknown)) {
+            FrameworkElement element = nullptr;
+            if (SUCCEEDED(unknown->QueryInterface(winrt::guid_of<FrameworkElement>(), winrt::put_abi(element))) && element) {
+                return element.XamlRoot();
+            }
+        }
     }
-    auto unknown = *reinterpret_cast<IUnknown**>(static_cast<BYTE*>(host[0]) + code[7]);
-    FrameworkElement element = nullptr;
-    if (unknown) unknown->QueryInterface(winrt::guid_of<FrameworkElement>(), winrt::put_abi(element));
-    return element ? element.XamlRoot() : nullptr;
+
+    // Fallback: adaptively probe TaskbarHost member pointers for the XAML FrameworkElement.
+    static std::atomic<size_t> cachedHostOffset{0};
+    size_t cached = cachedHostOffset.load();
+    if (cached != 0) {
+        IUnknown* unknown = nullptr;
+        if (TryReadUnknownOffsetSafe(hostBase, cached, &unknown)) {
+            FrameworkElement element = nullptr;
+            if (SUCCEEDED(unknown->QueryInterface(winrt::guid_of<FrameworkElement>(), winrt::put_abi(element))) && element) {
+                return element.XamlRoot();
+            }
+        }
+    }
+    for (size_t off = 0x08; off <= 0x180; off += 8) {
+        if (off == parsedOffset) continue;
+        IUnknown* unknown = nullptr;
+        if (!TryReadUnknownOffsetSafe(hostBase, off, &unknown)) continue;
+        FrameworkElement element = nullptr;
+        if (SUCCEEDED(unknown->QueryInterface(winrt::guid_of<FrameworkElement>(), winrt::put_abi(element))) && element) {
+            if (auto xr = element.XamlRoot()) {
+                cachedHostOffset.store(off);
+                Wh_Log(L"Adaptive TaskbarHost element offset matched: 0x%zX", off);
+                return xr;
+            }
+        }
+    }
+    Wh_Log(L"Unsupported TaskbarHost::FrameHeight layout (parsed=0x%zX)", parsedOffset);
+    return nullptr;
 }
 
 FrameworkElement FindChild(const FrameworkElement& parent, std::wstring_view match, bool byClass = false) {
@@ -1058,6 +1120,42 @@ struct TaskbarGroups {
     std::vector<winrt::com_ptr<IUnknown>> groups;
 };
 
+bool TryReadGroupRangeSafe(const BYTE* collection, size_t off, size_t groupRecordSize,
+                           BYTE** outFirst, BYTE** outLast) {
+    __try {
+        auto candFirst = *reinterpret_cast<BYTE* const*>(collection + off);
+        auto candLast = *reinterpret_cast<BYTE* const*>(collection + off + 8);
+        auto b = reinterpret_cast<uintptr_t>(candFirst);
+        auto e = reinterpret_cast<uintptr_t>(candLast);
+        if (!candFirst || e <= b || (e - b) % groupRecordSize != 0 || (e - b) / groupRecordSize > 1024) {
+            return false;
+        }
+        // Touch first and last record pointers inside SEH to verify readable memory range.
+        volatile void* p1 = *reinterpret_cast<void* const*>(candFirst);
+        volatile void* p2 = *reinterpret_cast<void* const*>(candLast - groupRecordSize);
+        (void)p1;
+        (void)p2;
+        *outFirst = candFirst;
+        *outLast = candLast;
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+
+bool TryReadPointerSafe(const BYTE* addr, IUnknown** outPtr) {
+    __try {
+        auto p = *reinterpret_cast<IUnknown* const*>(addr);
+        if (!p) return false;
+        volatile void* vt = *reinterpret_cast<void* const*>(p);
+        if (!vt) return false;
+        *outPtr = p;
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+
 TaskbarGroups GetNativeGroups(const FrameworkElement& frameRepeater) {
     using winrt::Microsoft::UI::Xaml::Controls::ItemsRepeater;
     auto repeater = frameRepeater.try_as<ItemsRepeater>();
@@ -1068,28 +1166,31 @@ TaskbarGroups GetNativeGroups(const FrameworkElement& frameRepeater) {
     auto vectorAbi = static_cast<BYTE*>(winrt::get_abi(vector));
     if (*reinterpret_cast<void**>(vectorAbi) != CollectionVectorVtable) return {};
 
-    // The public vector flattens expanded groups. The native ForEachTaskListGroup
-    // in the verified Windows build instead walks the original group entries.
+    // Adaptive scan across Windows 11 22H2/23H2/24H2/25H2 with SEH protection.
+    // Note: early entries in the vector may be Start/Search/Widget items, not TaskListGroupViewModel,
+    // so scan the candidate range for any valid group model.
     const auto collection = vectorAbi - 0x18;
-    auto first = *reinterpret_cast<BYTE**>(collection + 0x98);
-    auto last = *reinterpret_cast<BYTE**>(collection + 0xA0);
     constexpr size_t groupRecordSize = 0x28;
-    auto begin = reinterpret_cast<uintptr_t>(first);
-    auto end = reinterpret_cast<uintptr_t>(last);
-    if (end < begin || (end - begin) % groupRecordSize ||
-        (end - begin) / groupRecordSize > 1024) return {};
-    TaskbarGroups result{vector, collection, {}};
-    if (!first) return result;
-
-    for (auto record = first; record != last; record += groupRecordSize) {
-        auto candidate = *reinterpret_cast<IUnknown**>(record);
-        winrt::com_ptr<IUnknown> group;
-        if (candidate && SUCCEEDED(candidate->QueryInterface(kGroupModelInterface, group.put_void())) &&
-            group && *reinterpret_cast<void**>(group.get()) == GroupViewModelDefaultVtable) {
-            result.groups.push_back(std::move(group));
+    static constexpr size_t candidateOffsets[] = {0x98, 0x90, 0xA0, 0x88, 0x80, 0xA8, 0xB0, 0x78, 0x70};
+    for (size_t off : candidateOffsets) {
+        BYTE* candFirst = nullptr;
+        BYTE* candLast = nullptr;
+        if (!TryReadGroupRangeSafe(collection, off, groupRecordSize, &candFirst, &candLast)) continue;
+        TaskbarGroups result{vector, collection, {}};
+        for (auto record = candFirst; record != candLast; record += groupRecordSize) {
+            IUnknown* candidate = nullptr;
+            if (!TryReadPointerSafe(record, &candidate)) continue;
+            winrt::com_ptr<IUnknown> group;
+            if (SUCCEEDED(candidate->QueryInterface(kGroupModelInterface, group.put_void())) &&
+                group && *reinterpret_cast<void**>(group.get()) == GroupViewModelDefaultVtable) {
+                result.groups.push_back(std::move(group));
+            }
+        }
+        if (!result.groups.empty()) {
+            return result;
         }
     }
-    return result;
+    return {};
 }
 
 struct GroupVectorReset : winrt::implements<GroupVectorReset, IVectorChangedEventArgs> {
@@ -1127,22 +1228,26 @@ bool RefreshTaskbarLabels(HWND tray) {
     auto current = std::atomic_load(&g_rules);
     const auto& effective = g_unloading ? defaultRules : *current;
     auto groups = GetNativeGroups(repeater);
-    if (!groups.vector && (HasStackRules(*previous) || HasStackRules(effective))) return false;
     bool groupChanged = false;
-    for (const auto& group : groups.groups) {
-        auto implementation = reinterpret_cast<void**>(group.get()) - 1;
-        auto identity = IdentifyGroupModel(implementation);
-        auto before = GroupingFor(*previous, identity);
-        auto after = GroupingFor(effective, identity);
-        if (identity.windows > 1 && before != after) {
-            if (after == Grouping::System) {
-                GroupUpdateCollapseState_Original(implementation);
-            } else {
-                ApplyGroupDecision(implementation, after);
+    if (groups.vector) {
+        for (const auto& group : groups.groups) {
+            auto implementation = reinterpret_cast<void**>(group.get()) - 1;
+            auto identity = IdentifyGroupModel(implementation);
+            auto before = GroupingFor(*previous, identity);
+            auto after = GroupingFor(effective, identity);
+            if (identity.windows > 1 && before != after) {
+                if (after == Grouping::System) {
+                    GroupUpdateCollapseState_Original(implementation);
+                } else {
+                    ApplyGroupDecision(implementation, after);
+                }
+                if (RefreshGroupProjection(groups.implementation, group.get())) {
+                    groupChanged = true;
+                }
             }
-            if (!RefreshGroupProjection(groups.implementation, group.get())) return false;
-            groupChanged = true;
         }
+    } else if (HasStackRules(*previous) || HasStackRules(effective)) {
+        Wh_Log(L"Native group vector unavailable on this Windows build; continuing label refresh");
     }
 
     // Keep view models alive while notifying bindings. A binding update is
