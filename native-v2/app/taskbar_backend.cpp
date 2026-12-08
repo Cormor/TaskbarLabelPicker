@@ -1,5 +1,7 @@
 #include "taskbar_backend.h"
 
+#include <propsys.h>
+#include <propkey.h>
 #include <setupapi.h>
 #include <shlobj.h>
 #include <shlwapi.h>
@@ -295,6 +297,23 @@ std::wstring GetProcessPathFromHwnd(HWND hwnd) {
     std::wstring res;
     if (QueryFullProcessImageNameW(h, 0, buf, &len)) res.assign(buf, len);
     CloseHandle(h);
+    return res;
+}
+
+std::wstring GetWindowAppUserModelId(HWND hwnd) {
+    if (!hwnd) return {};
+    IPropertyStore* store = nullptr;
+    if (FAILED(SHGetPropertyStoreForWindow(hwnd, IID_PPV_ARGS(&store))) || !store) return {};
+    PROPVARIANT pv{};
+    PropVariantInit(&pv);
+    std::wstring res;
+    if (SUCCEEDED(store->GetValue(PKEY_AppUserModel_ID, &pv))) {
+        if (pv.vt == VT_LPWSTR && pv.pwszVal && *pv.pwszVal) {
+            res = pv.pwszVal;
+        }
+        PropVariantClear(&pv);
+    }
+    store->Release();
     return res;
 }
 
@@ -774,8 +793,9 @@ std::vector<TaskbarItem> TaskbarBackend::EnumLiveItems() const {
             std::wstring title(tlen, L'\0');
             GetWindowTextW(hwnd, title.data(), tlen + 1);
             std::wstring procPath = GetProcessPathFromHwnd(hwnd);
-            if (procPath.empty()) return TRUE;
-            std::wstring identity = L"path:" + procPath;
+            std::wstring aumid = GetWindowAppUserModelId(hwnd);
+            if (procPath.empty() && aumid.empty()) return TRUE;
+            std::wstring identity = !aumid.empty() ? (L"id:" + aumid) : (L"path:" + procPath);
             std::wstring lowId = ToLower(identity);
             auto* c = reinterpret_cast<EnumCtx*>(lp);
             for (auto& existing : *c->out) {
@@ -788,7 +808,7 @@ std::vector<TaskbarItem> TaskbarBackend::EnumLiveItems() const {
             item.section = L"live";
             item.identity = identity;
             item.title = title;
-            item.processKey = procPath;
+            item.processKey = procPath.empty() ? aumid : (L"path:" + procPath);
             item.iconBase64 = ExtractAppIconBase64(hwnd, procPath, lowId);
             item.windows = 1;
             c->out->push_back(std::move(item));
@@ -908,6 +928,19 @@ std::wstring TaskbarBackend::BuildStateJson() {
                             he.item.processKey = Base64DecodeUtf8(parts[2]);
                             he.item.iconBase64 = Utf8ToWide(parts[3]);
                             he.item.windows = 0;
+                            // Also populate procToId from history entries so path-only live items map back to id: rules (e.g. MSEdge/Chrome).
+                            {
+                                std::wstring hk = ToLower(he.item.identity);
+                                std::wstring hp = ToLower(he.item.processKey);
+                                if (!hp.empty() && hp.rfind(L"path:", 0) != 0 && hp.find(L":\\") != std::wstring::npos) {
+                                    hp = L"path:" + hp;
+                                }
+                                if (hk.rfind(L"id:", 0) == 0 && hp.rfind(L"path:", 0) == 0) {
+                                    if (!procToId.count(hp) || iconOnly.count(hk) || stackSet.count(hk) || separateSet.count(hk)) {
+                                        procToId[hp] = he.item.identity;
+                                    }
+                                }
+                            }
                             resolveRuleState(he.item);
                             he.lastSeen = _atoi64(parts[4].c_str());
                             if (!he.item.iconBase64.empty()) {
@@ -1092,6 +1125,56 @@ void TaskbarBackend::ApplyRuleChange(const std::wstring& identity, const std::ws
                         if (std::find(relatedKeys.begin(), relatedKeys.end(), k) == relatedKeys.end()) {
                             relatedKeys.push_back(k);
                         }
+                    }
+                }
+            }
+        }
+        // Also collect sibling keys from history/*.entry sharing the same process path (handles stale id: rules when aliases.dat is incomplete).
+        std::wstring histDir = profileDir_ + L"\\history";
+        std::wstring canonPath = (lowProc.rfind(L"path:", 0) == 0) ? lowProc : std::wstring{};
+        for (const auto& rk : relatedKeys) {
+            if (rk.rfind(L"path:", 0) == 0) { canonPath = rk; break; }
+        }
+        WIN32_FIND_DATAW fd{};
+        HANDLE hFind = FindFirstFileW((histDir + L"\\*.entry").c_str(), &fd);
+        if (hFind != INVALID_HANDLE_VALUE) {
+            std::vector<std::pair<std::wstring, std::wstring>> histPairs;
+            do {
+                if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) continue;
+                std::ifstream hf(histDir + L"\\" + fd.cFileName, std::ios::binary);
+                std::string line;
+                if (hf.is_open() && std::getline(hf, line)) {
+                    std::vector<std::string> parts;
+                    size_t st = 0;
+                    for (size_t i = 0; i <= line.size(); ++i) {
+                        if (i == line.size() || line[i] == '\t') {
+                            parts.push_back(line.substr(st, i - st));
+                            st = i + 1;
+                        }
+                    }
+                    if (parts.size() >= 3) {
+                        std::wstring hid = ToLower(Base64DecodeUtf8(parts[1]));
+                        std::wstring hproc = ToLower(Base64DecodeUtf8(parts[2]));
+                        if (!hproc.empty() && hproc.rfind(L"path:", 0) != 0 && hproc.find(L":\\") != std::wstring::npos) {
+                            hproc = L"path:" + hproc;
+                        }
+                        if (!hid.empty() && !hproc.empty()) {
+                            if (canonPath.empty() && hid == lowId && hproc.rfind(L"path:", 0) == 0) {
+                                canonPath = hproc;
+                                if (std::find(relatedKeys.begin(), relatedKeys.end(), canonPath) == relatedKeys.end()) {
+                                    relatedKeys.push_back(canonPath);
+                                }
+                            }
+                            histPairs.emplace_back(std::move(hid), std::move(hproc));
+                        }
+                    }
+                }
+            } while (FindNextFileW(hFind, &fd));
+            FindClose(hFind);
+            if (!canonPath.empty()) {
+                for (const auto& [hid, hproc] : histPairs) {
+                    if (hproc == canonPath && std::find(relatedKeys.begin(), relatedKeys.end(), hid) == relatedKeys.end()) {
+                        relatedKeys.push_back(hid);
                     }
                 }
             }
